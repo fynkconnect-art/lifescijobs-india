@@ -1,0 +1,463 @@
+import { createHash } from "node:crypto";
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+type FeedSource = {
+  id: string;
+  company_id: string;
+  provider: "lever" | "ashby" | "greenhouse" | "workday" | "smartrecruiters";
+  board_key: string;
+  domain: string;
+  role_category: string | null;
+  companies: { slug: string }[];
+};
+
+type FeedJob = {
+  id?: string | number;
+  title?: string;
+  location?: string | {
+    name?: string;
+    fullLocation?: string;
+    remote?: boolean;
+  };
+  categories?: { location?: string; commitment?: string };
+  employmentType?: string;
+  isRemote?: boolean;
+  hostedUrl?: string;
+  applyUrl?: string;
+  jobUrl?: string;
+  absolute_url?: string;
+  externalPath?: string;
+  createdAt?: number | string;
+  publishedAt?: string;
+  updated_at?: string;
+  first_published?: string;
+  releasedDate?: string;
+  postedOn?: string;
+  locationsText?: string;
+  descriptionPlain?: string;
+  description?: string;
+  content?: string;
+  employmentLabel?: string;
+};
+
+const INDIA_CITIES: Record<string, string> = {
+  Ahmedabad: "Gujarat",
+  Bengaluru: "Karnataka",
+  Bangalore: "Karnataka",
+  Chennai: "Tamil Nadu",
+  Delhi: "Delhi",
+  Gurugram: "Haryana",
+  Gurgaon: "Haryana",
+  Hyderabad: "Telangana",
+  Kochi: "Kerala",
+  Kolkata: "West Bengal",
+  Mumbai: "Maharashtra",
+  Mysuru: "Karnataka",
+  Noida: "Uttar Pradesh",
+  Pune: "Maharashtra",
+  Thane: "Maharashtra",
+  Thiruvananthapuram: "Kerala",
+  Vadodara: "Gujarat",
+  Visakhapatnam: "Andhra Pradesh",
+  Vizag: "Andhra Pradesh",
+};
+
+const INDIA_STATES = [
+  "Andhra Pradesh", "Arunachal Pradesh", "Assam", "Bihar", "Chhattisgarh", "Goa",
+  "Gujarat", "Haryana", "Himachal Pradesh", "Jharkhand", "Karnataka", "Kerala",
+  "Madhya Pradesh", "Maharashtra", "Manipur", "Meghalaya", "Mizoram", "Nagaland",
+  "Odisha", "Punjab", "Rajasthan", "Sikkim", "Tamil Nadu", "Telangana", "Tripura",
+  "Uttar Pradesh", "Uttarakhand", "West Bengal", "Delhi",
+];
+
+function indiaDateKey(date: Date) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function sourceDate(value: number | string | undefined) {
+  if (value === undefined || value === null || value === "") return null;
+  const date = typeof value === "number" ? new Date(value) : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : indiaDateKey(date);
+}
+
+function text(value: unknown) {
+  return typeof value === "string" ? value : "";
+}
+
+function plainDescription(job: FeedJob) {
+  const value = (text(job.descriptionPlain) || text(job.description) || text(job.content))
+    .replace(/&amp;/gi, "&")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, "\"")
+    .replace(/&#39;|&apos;/gi, "'");
+  return value
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<br\s*\/?>|<\/(p|li|div|h[1-6])>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, 10000);
+}
+
+function isIndiaLocation(location: string) {
+  const text = location.toLowerCase();
+  return /\bindia\b/.test(text)
+    || Object.keys(INDIA_CITIES).some((city) => new RegExp(`\\b${city}\\b`, "i").test(location))
+    || INDIA_STATES.some((state) => new RegExp(`\\b${state}\\b`, "i").test(location));
+}
+
+function locationFields(location: string) {
+  const city = Object.keys(INDIA_CITIES).find((candidate) =>
+    new RegExp(`\\b${candidate}\\b`, "i").test(location),
+  );
+  return { city: city ? (city === "Bangalore" ? "Bengaluru" : city) : null, state: city ? INDIA_CITIES[city] : null };
+}
+
+function secureApplyUrl(value: string) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function slugPart(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 70) || "job";
+}
+
+async function requestJson(url: string, provider: string, init?: RequestInit): Promise<unknown> {
+    const headers = new Headers({
+      Accept: "application/json",
+      "User-Agent": "LifeSciJobsIndia/1.0",
+    });
+    new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
+    const response = await fetch(url, {
+      ...init,
+      headers,
+      signal: AbortSignal.timeout(10000),
+      cache: "no-store",
+    });
+    if (!response.ok) throw new Error(`${provider} returned HTTP ${response.status}`);
+    return response.json();
+}
+
+function records(value: unknown, key: string, provider: string): Record<string, unknown>[] {
+    if (!value || typeof value !== "object" || !Array.isArray((value as Record<string, unknown>)[key])) {
+      throw new Error(`${provider} response did not contain a ${key} list`);
+  }
+    return (value as Record<string, Record<string, unknown>[]>)[key];
+}
+
+async function fetchGreenhouse(boardKey: string): Promise<FeedJob[]> {
+    const board = encodeURIComponent(boardKey);
+    const boardPayload = await requestJson(`https://boards-api.greenhouse.io/v1/boards/${board}/jobs`, "Greenhouse");
+    const jobs = records(boardPayload, "jobs", "Greenhouse") as FeedJob[];
+    const today = indiaDateKey(new Date());
+    const candidates = jobs.filter((job) => job.id !== undefined && sourceDate(job.updated_at) === today);
+    const details: FeedJob[] = [];
+    for (let index = 0; index < candidates.length; index += 5) {
+      const batch = candidates.slice(index, index + 5);
+      const batchDetails = await Promise.all(batch.map(async (job) => {
+        const detailPayload = await requestJson(
+          `https://boards-api.greenhouse.io/v1/boards/${board}/jobs/${encodeURIComponent(String(job.id))}`,
+          "Greenhouse job detail",
+        );
+        if (!detailPayload || typeof detailPayload !== "object" || !("first_published" in detailPayload)) {
+          throw new Error("Greenhouse job detail did not include first_published");
+        }
+        return detailPayload as FeedJob;
+      }));
+      details.push(...batchDetails);
+    }
+    return details;
+}
+
+type WorkdayBoard = { host: string; tenant: string; site: string };
+
+function parseWorkdayBoardKey(value: string): WorkdayBoard {
+    const match = /^([a-z0-9-]+)\.(wd\d+)\.myworkdayjobs\.com\/([a-z0-9_-]+)$/i.exec(value);
+    if (!match) throw new Error("Workday board key must be tenant.wdN.myworkdayjobs.com/site");
+    return { host: `${match[1]}.${match[2]}.myworkdayjobs.com`, tenant: match[1], site: match[3] };
+}
+
+async function fetchWorkday(boardKey: string): Promise<FeedJob[]> {
+    const board = parseWorkdayBoardKey(boardKey);
+    const api = `https://${board.host}/wday/cxs/${encodeURIComponent(board.tenant)}/${encodeURIComponent(board.site)}`;
+    const pageSize = 20;
+    const fetchPage = async (offset: number) => {
+      const payload = await requestJson(`${api}/jobs`, "Workday", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ appliedFacets: {}, limit: pageSize, offset, searchText: "" }),
+      });
+      const jobPostings = records(payload, "jobPostings", "Workday") as FeedJob[];
+      const total = payload && typeof payload === "object" ? Number((payload as { total?: unknown }).total) : NaN;
+      if (!Number.isFinite(total) || total < 0) throw new Error("Workday response did not contain a valid total count");
+      return { jobPostings, total };
+    };
+
+    const firstPage = await fetchPage(0);
+    const listings = [...firstPage.jobPostings];
+    if (Number.isFinite(firstPage.total) && firstPage.total > pageSize) {
+      const offsets: number[] = [];
+      for (let offset = pageSize; offset < firstPage.total; offset += pageSize) offsets.push(offset);
+      for (let index = 0; index < offsets.length; index += 5) {
+        const pages = await Promise.all(offsets.slice(index, index + 5).map(fetchPage));
+        for (const page of pages) listings.push(...page.jobPostings);
+      }
+    }
+
+    const candidates = listings.filter((job) => job.externalPath && /^posted today$/i.test(text(job.postedOn)));
+    const details: FeedJob[] = [];
+    for (let index = 0; index < candidates.length; index += 5) {
+      const batch = candidates.slice(index, index + 5);
+      const batchDetails = await Promise.all(batch.map(async (job) => {
+        const jobUrl = new URL(String(job.externalPath), `https://${board.host}`);
+        if (jobUrl.origin !== `https://${board.host}` || !jobUrl.pathname.startsWith("/job/")) {
+          throw new Error("Workday returned a job path outside the official board");
+        }
+        const detailPayload = await requestJson(`${api}${jobUrl.pathname}`, "Workday job detail");
+        if (!detailPayload || typeof detailPayload !== "object") {
+          throw new Error("Workday job detail returned an invalid response");
+        }
+        const info = (detailPayload as { jobPostingInfo?: Record<string, unknown> }).jobPostingInfo;
+        if (!info || typeof info !== "object") throw new Error("Workday job detail did not include jobPostingInfo");
+        return {
+          id: text(info.jobReqId) || String(job.externalPath),
+          title: text(info.title) || text(job.title),
+          location: text(info.location) || text(job.locationsText),
+          postedOn: text(info.postedOn) || text(job.postedOn),
+          applyUrl: jobUrl.toString(),
+          description: text(info.jobDescription),
+        };
+      }));
+      details.push(...batchDetails);
+    }
+    return details;
+}
+
+type SmartRecruitersPage = { content: Record<string, unknown>[]; totalFound: number };
+
+async function fetchSmartRecruiters(boardKey: string): Promise<FeedJob[]> {
+    const board = encodeURIComponent(boardKey);
+    const pageSize = 100;
+    const fetchPage = async (offset: number): Promise<SmartRecruitersPage> => {
+      const payload = await requestJson(
+        `https://api.smartrecruiters.com/v1/companies/${board}/postings?limit=${pageSize}&offset=${offset}`,
+        "SmartRecruiters",
+      );
+      const content = records(payload, "content", "SmartRecruiters");
+      const totalFound = payload && typeof payload === "object" ? Number((payload as { totalFound?: unknown }).totalFound) : NaN;
+      if (!Number.isFinite(totalFound) || totalFound < 0) {
+        throw new Error("SmartRecruiters response did not contain a valid totalFound count");
+      }
+      return { content, totalFound };
+    };
+
+    const firstPage = await fetchPage(0);
+    const postings = [...firstPage.content];
+    if (Number.isFinite(firstPage.totalFound) && firstPage.totalFound > pageSize) {
+      const offsets: number[] = [];
+      for (let offset = pageSize; offset < firstPage.totalFound; offset += pageSize) offsets.push(offset);
+      for (let index = 0; index < offsets.length; index += 5) {
+        const pages = await Promise.all(offsets.slice(index, index + 5).map(fetchPage));
+        for (const page of pages) postings.push(...page.content);
+      }
+    }
+
+    const today = indiaDateKey(new Date());
+    const candidates = postings.filter((posting) =>
+      posting.id && sourceDate(text(posting.releasedDate)) === today,
+    );
+    const details: FeedJob[] = [];
+    for (let index = 0; index < candidates.length; index += 5) {
+      const batch = candidates.slice(index, index + 5);
+      const batchDetails = await Promise.all(batch.map(async (posting) => {
+        const detailPayload = await requestJson(
+          `https://api.smartrecruiters.com/v1/companies/${board}/postings/${encodeURIComponent(String(posting.id))}`,
+          "SmartRecruiters job detail",
+        );
+        if (!detailPayload || typeof detailPayload !== "object") {
+          throw new Error("SmartRecruiters job detail returned an invalid response");
+        }
+        const detail = detailPayload as Record<string, unknown>;
+        const location = detail.location && typeof detail.location === "object"
+          ? detail.location as Record<string, unknown>
+          : {};
+        const jobAd = detail.jobAd && typeof detail.jobAd === "object"
+          ? detail.jobAd as { sections?: Record<string, { text?: string }> }
+          : {};
+        const sections = jobAd.sections || {};
+        const description = [
+          sections.jobDescription?.text,
+          sections.qualifications?.text,
+          sections.additionalInformation?.text,
+        ].filter((value): value is string => typeof value === "string" && value.length > 0).join("\n");
+        const employment = detail.typeOfEmployment && typeof detail.typeOfEmployment === "object"
+          ? (detail.typeOfEmployment as { label?: unknown }).label
+          : null;
+        return {
+          id: text(detail.id) || String(posting.id),
+          title: text(detail.name) || text(posting.name),
+          location: text(location.fullLocation) || [
+            text(location.city),
+            text(location.region),
+            text(location.country),
+          ].filter(Boolean).join(", "),
+          isRemote: location.remote === true,
+          applyUrl: text(detail.applyUrl),
+          publishedAt: text(detail.releasedDate) || text(posting.releasedDate),
+          description,
+          employmentLabel: text(employment),
+        };
+      }));
+      details.push(...batchDetails);
+    }
+    return details;
+}
+
+async function fetchFeed(source: FeedSource): Promise<FeedJob[]> {
+    if (source.provider === "greenhouse") return fetchGreenhouse(source.board_key);
+    if (source.provider === "workday") return fetchWorkday(source.board_key);
+    if (source.provider === "smartrecruiters") return fetchSmartRecruiters(source.board_key);
+    const board = encodeURIComponent(source.board_key);
+
+  const endpoint = source.provider === "lever"
+    ? `https://api.lever.co/v0/postings/${board}?mode=json`
+    : `https://api.ashbyhq.com/posting-api/job-board/${board}`;
+  const response = await fetch(endpoint, {
+    headers: { Accept: "application/json", "User-Agent": "LifeSciJobsIndia/1.0" },
+    signal: AbortSignal.timeout(10000),
+    cache: "no-store",
+  });
+  if (!response.ok) throw new Error(`${source.provider} returned HTTP ${response.status}`);
+  const payload: unknown = await response.json();
+  if (source.provider === "lever") {
+    if (!Array.isArray(payload)) throw new Error("Lever response did not contain a jobs list");
+    return payload as FeedJob[];
+  }
+  if (!payload || typeof payload !== "object" || !Array.isArray((payload as { jobs?: unknown }).jobs)) {
+    throw new Error("Ashby response did not contain a jobs list");
+  }
+  return (payload as { jobs: FeedJob[] }).jobs;
+}
+
+function postedDate(source: FeedSource, job: FeedJob, today: string) {
+  if (source.provider === "lever") return sourceDate(job.createdAt);
+  if (source.provider === "ashby" || source.provider === "smartrecruiters") return sourceDate(job.publishedAt);
+  if (source.provider === "workday") return /^posted today$/i.test(text(job.postedOn)) ? today : null;
+  return sourceDate(job.first_published);
+}
+
+function locationText(source: FeedSource, job: FeedJob) {
+  if (source.provider === "lever") return text(job.categories?.location) || text(job.location);
+  if (source.provider === "greenhouse") {
+    return typeof job.location === "object" ? text(job.location?.name) : text(job.location);
+  }
+  if (source.provider === "smartrecruiters") {
+    return typeof job.location === "object" ? text(job.location?.fullLocation) : text(job.location);
+  }
+  return text(job.location);
+}
+
+function applicationUrl(source: FeedSource, job: FeedJob) {
+  if (source.provider === "lever") return secureApplyUrl(text(job.applyUrl) || text(job.hostedUrl));
+  if (source.provider === "greenhouse") return secureApplyUrl(text(job.absolute_url));
+  return secureApplyUrl(text(job.applyUrl) || text(job.jobUrl));
+}
+
+export async function fetchTodayJobs(supabase: SupabaseClient) {
+  const { data: sources, error } = await supabase
+    .from("company_job_sources")
+    .select("id, company_id, provider, board_key, domain, role_category, companies(slug)")
+    .eq("active", true)
+    .eq("official_source_confirmed", true)
+    .limit(20);
+  if (error) throw new Error(`Could not load active job feeds: ${error.message}`);
+  const today = indiaDateKey(new Date());
+  const results: { source: string; fetched: number; added: number; skipped: number; error?: string }[] = [];
+
+  for (let index = 0; index < (sources || []).length; index += 5) {
+    const batch = (sources || []).slice(index, index + 5) as FeedSource[];
+    const batchResults = await Promise.all(batch.map(async (source) => {
+      try {
+        const jobs = await fetchFeed(source);
+        const rows = jobs.flatMap((job) => {
+          const title = text(job.title).trim();
+          const location = locationText(source, job);
+          const remote = Boolean(job.isRemote) || /remote|work from home/i.test(location);
+          const date = postedDate(source, job, today);
+          const applyUrl = applicationUrl(source, job);
+          const description = plainDescription(job);
+          if (!job.id || !title || date !== today || !isIndiaLocation(location) || !applyUrl || !description) return [];
+          const externalId = String(job.id);
+          const suffix = createHash("sha256").update(`${source.id}:${externalId}`).digest("hex").slice(0, 10);
+          const loc = locationFields(location);
+          const companySlug = source.companies[0]?.slug || source.company_id;
+          return [{
+            company_id: source.company_id,
+            title: title.slice(0, 160),
+            slug: `${slugPart(title)}-${slugPart(companySlug).slice(0, 35)}-${suffix}`,
+            domain: source.domain,
+            role_category: source.role_category,
+            description,
+            responsibilities: [],
+            skills: [],
+            experience_min: null,
+            experience_max: null,
+            education: [],
+            city: loc.city,
+            state: loc.state,
+            remote,
+            job_type: text(job.employmentType) || text(job.employmentLabel) || text(job.categories?.commitment) || null,
+            apply_url: applyUrl,
+            apply_email: null,
+            posted_date: today,
+            last_date: null,
+            status: "pending",
+            source: "feed",
+            source_id: source.id,
+            external_id: externalId,
+            verified: false,
+            no_fee_declared: false,
+          }];
+        });
+        let added = 0;
+        if (rows.length) {
+          const { data, error: insertError } = await supabase.from("jobs")
+            .upsert(rows, { onConflict: "source_id,external_id", ignoreDuplicates: true })
+            .select("id");
+          if (insertError) throw new Error(`Could not save fetched jobs: ${insertError.message}`);
+          added = data?.length || 0;
+        }
+        const { error: updateError } = await supabase.from("company_job_sources")
+          .update({ last_fetched_at: new Date().toISOString(), last_fetch_error: null })
+          .eq("id", source.id);
+        if (updateError) throw new Error(`Could not update feed status: ${updateError.message}`);
+        return { source: source.id, fetched: jobs.length, added, skipped: jobs.length - rows.length };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Unknown feed error";
+        const { error: updateError } = await supabase.from("company_job_sources")
+          .update({ last_fetched_at: new Date().toISOString(), last_fetch_error: message.slice(0, 500) })
+          .eq("id", source.id);
+        if (updateError) console.error(`Could not record feed failure for ${source.id}:`, updateError.message);
+        console.error(`Could not fetch feed ${source.id}:`, message);
+        return { source: source.id, fetched: 0, added: 0, skipped: 0, error: message };
+      }
+    }));
+    results.push(...batchResults);
+  }
+  return { today, sources: results.length, added: results.reduce((sum, item) => sum + item.added, 0), results };
+}
