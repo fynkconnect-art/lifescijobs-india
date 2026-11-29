@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { DOMAINS, EXPERIENCE, LOCATIONS } from "@/lib/constants";
+import { PharmaNewsSidebar } from "@/components/pharma-news-sidebar";
 import type { Job } from "@/lib/jobs";
 
 const QUALIFICATIONS: Record<string, string[]> = {
@@ -117,7 +118,7 @@ export function TodayJobsBoard({ jobs, today }: { jobs: Job[]; today: string }) 
 
   return (
     <div className="today-page">
-      <div className="today-wrap">
+      <div className="today-wrap today-home-layout">
         <section className="paper-intro" aria-labelledby="home-title">
           <div className="paper-edition">
             <span>TODAY IN INDIA</span>
@@ -214,6 +215,7 @@ export function TodayJobsBoard({ jobs, today }: { jobs: Job[]; today: string }) 
             </div>
           )}
         </section>
+        <PharmaNewsSidebar />
       </div>
     </div>
   );

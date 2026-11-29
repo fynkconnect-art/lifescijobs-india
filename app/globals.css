@@ -176,16 +176,17 @@ body { background: var(--paper); color: var(--ink); font-family: Inter, ui-sans-
 .paper-more-filters summary { list-style: none; }
 .paper-more-filters summary::-webkit-details-marker { display: none; }
 .paper-more-filter-fields { position: absolute; z-index: 2; top: 38px; right: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; width: min(440px, 88vw); padding: 15px; border: 1px solid #e8e4f1; border-radius: 16px; background: #fff; box-shadow: 0 12px 30px #241a451c; }
-.pharma-news-panel { position: fixed; z-index: 20; top: 50%; right: 0; display: flex; flex-direction: column; width: min(360px, calc(100vw - 20px)); max-height: min(82vh, 760px); overflow: hidden; transform: translateY(-50%); border: 1px solid #e7e1fb; border-right: 0; border-radius: 20px 0 0 20px; background: #fff; color: #201a30; box-shadow: 0 12px 36px #17112624; transition: transform .24s ease, visibility 0s; }
-.pharma-news-panel:not(.is-open) { visibility: hidden; transform: translate(100%, -50%); pointer-events: none; transition: transform .24s ease, visibility 0s linear .24s; }
-.pharma-news-tab { position: fixed; z-index: 20; top: 50%; right: 0; padding: 13px 10px; transform: translateY(-50%); border: 1px solid #e7e1fb; border-right: 0; border-radius: 14px 0 0 14px; background: #fff; color: #6042df; font-size: 11px; font-weight: 750; writing-mode: vertical-rl; box-shadow: 0 8px 24px #1711261c; }
-.pharma-news-tab span { margin-top: 6px; padding: 3px 6px; border-radius: 999px; background: #f1edff; text-align: center; }
-.pharma-news-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 18px 18px 14px; border-bottom: 1px solid #eeeaf6; }
-.pharma-news-heading p { margin: 0 0 5px; color: #7357f5; font-size: 9px; font-weight: 800; letter-spacing: .1em; }
-.pharma-news-heading h2 { margin: 0; color: #201a30; font-size: 23px; font-weight: 850; letter-spacing: -.04em; }
-.pharma-news-close { width: 34px; height: 34px; flex: 0 0 auto; border: 1px solid #e8e4f1; border-radius: 50%; background: #faf9fd; color: #514a64; font-size: 22px; line-height: 1; }
-.pharma-news-close:hover { background: #f2efff; color: #6042df; }
-.pharma-news-list { max-height: min(58vh, 520px); overflow-y: auto; padding: 0 18px; }
+.today-home-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 0 20px; align-items: start; }
+.today-home-layout > .paper-intro { grid-column: 1; grid-row: 1; }
+.today-home-layout > .paper-search-box { grid-column: 1; grid-row: 2; }
+.today-home-layout > .paper-list-section { grid-column: 1; grid-row: 3; }
+.pharma-news-sidebar { position: sticky; top: 16px; display: flex; flex-direction: column; max-height: calc(100vh - 32px); overflow: hidden; border: 1px solid #e7e1fb; border-radius: 20px; background: #fff; color: #201a30; box-shadow: 0 8px 28px #17112610; }
+.today-home-layout > .pharma-news-sidebar { grid-column: 2; grid-row: 1 / 4; }
+.pharma-news-sidebar-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 17px 14px; border-bottom: 1px solid #eeeaf6; }
+.pharma-news-sidebar-heading p { margin: 0 0 5px; color: #7357f5; font-size: 9px; font-weight: 800; letter-spacing: .1em; }
+.pharma-news-sidebar-heading h2 { margin: 0; color: #201a30; font-size: 20px; font-weight: 850; letter-spacing: -.04em; }
+.pharma-news-auto-label { flex: 0 0 auto; padding: 5px 7px; border-radius: 999px; background: #f0fbf5; color: #397551; font-size: 9px; font-weight: 750; }
+.pharma-news-list { max-height: min(58vh, 520px); overflow-y: auto; padding: 0 17px; }
 .pharma-news-item { padding: 16px 0; border-bottom: 1px solid #eeeaf6; }
 .pharma-news-item:last-child { border-bottom: 0; }
 .pharma-news-meta { display: flex; flex-wrap: wrap; gap: 5px 10px; margin: 0 0 6px; color: #716a82; font-size: 10px; }
@@ -194,18 +195,12 @@ body { background: var(--paper); color: var(--ink); font-family: Inter, ui-sans-
 .pharma-news-item h3 a { color: #28223a; }
 .pharma-news-item h3 a:hover { color: #6042df; text-decoration: underline; }
 .pharma-news-summary { margin: 7px 0 0; color: #625b75; font-size: 12px; line-height: 1.55; }
-.pharma-news-attribution { margin: 0; padding: 12px 18px 16px; border-top: 1px solid #eeeaf6; background: #faf9fd; color: #716a82; font-size: 10px; line-height: 1.5; }
-@media (min-width: 1200px) {
-  body:has(.pharma-news-panel.is-open) { padding-right: 360px; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .pharma-news-panel, .pharma-news-panel:not(.is-open) { transition: none; }
-}
-@media (max-width: 767px) {
-  .pharma-news-panel { top: auto; bottom: 12px; max-height: min(72vh, 620px); transform: translateY(0); }
-  .pharma-news-panel:not(.is-open) { transform: translateX(100%); }
-  .pharma-news-tab { top: auto; right: 10px; bottom: 14px; padding: 9px 13px; transform: none; border: 1px solid #e7e1fb; border-radius: 999px; writing-mode: horizontal-tb; }
-  .pharma-news-tab span { margin: 0 0 0 5px; }
+.pharma-news-status { margin: 15px 17px; color: #716a82; font-size: 12px; line-height: 1.5; }
+.pharma-news-attribution { margin: auto 0 0; padding: 12px 17px 15px; border-top: 1px solid #eeeaf6; background: #faf9fd; color: #716a82; font-size: 10px; line-height: 1.5; }
+@media (max-width: 1099px) {
+  .today-home-layout { display: flex; flex-direction: column; }
+  .pharma-news-sidebar { position: static; max-height: none; width: 100%; margin-top: 10px; }
+  .pharma-news-list { max-height: none; }
 }
 .paper-show-all { grid-column: 1 / -1; flex-direction: row !important; align-items: center; }
 .paper-show-all input { accent-color: #7357f5; }
