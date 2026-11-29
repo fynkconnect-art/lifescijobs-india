@@ -1,0 +1,40 @@
+name: Fetch job feeds
+
+on:
+  schedule:
+    - cron: "2-59/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fetch-job-feeds
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Fetch configured job feeds
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$SITE_URL" || -z "$CRON_SECRET" ]]; then
+            echo "::error::Set the SITE_URL repository variable and CRON_SECRET repository secret."
+            exit 1
+          fi
+
+          response="$(curl --fail-with-body --silent --show-error --max-time 70 \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "${SITE_URL%/}/api/cron/fetch-jobs")"
+          printf '%s\n' "$response"
+
+          if jq -e 'any(.results[]?; has("error"))' <<<"$response" >/dev/null; then
+            echo "::error::One or more job feeds failed; check the response and admin dashboard."
+            exit 1
+          fi

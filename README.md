@@ -59,11 +59,13 @@ For admin access:
 
 Rejected, expired and pending jobs are not exposed as public listings. Reports appear in the admin stats. Job views and apply clicks are counted when the service-role key is configured.
 
-## Automatic daily job feeds
+## Automatic job feeds
 
 The admin dashboard can connect an employer's public Lever, Ashby, Greenhouse, Workday, or SmartRecruiters job board. First import the company list, then find the board identifier on the employer's official careers site and add it under **Automatic job feeds**. Confirm that the board is official, choose its life-science domain, and enable fetching. A normal careers-page URL is not enough to configure a feed.
 
-On Vercel Hobby, `vercel.json` runs the protected fetch endpoint once daily at 23:30 IST (18:00 UTC), near the end of the India posting day. Set `CRON_SECRET`, `NEXT_PUBLIC_SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY` in the deployment environment. Vercel sends the secret as a bearer token. For another host, schedule `GET /api/cron/fetch-jobs` with `Authorization: Bearer <CRON_SECRET>` at the desired frequency. Feed jobs are accepted only when the ATS publication timestamp is today in `Asia/Kolkata`, the location identifies India, and the listing has a secure application URL and description. Each is saved as pending, unverified, and with no fee declaration; admins must inspect it, fill missing details, confirm no candidate fee, and approve it. Repeated fetches do not overwrite existing records.
+The public GitHub repository runs [a scheduled workflow](./.github/workflows/fetch-jobs.yml) every five minutes and calls the protected fetch endpoint. GitHub may delay scheduled runs, so this is near-real-time polling, not an instant push from the employer's ATS. To enable it, add the deployed site's base URL as the `SITE_URL` Actions repository variable and the same `CRON_SECRET` used by the app as an Actions repository secret. Also set `CRON_SECRET`, `NEXT_PUBLIC_SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY` in the app's deployment environment. The workflow can also be started manually from the GitHub Actions tab. This public repository's standard GitHub-hosted runner usage is free.
+
+Feed jobs are accepted only when the ATS publication timestamp is recent in `Asia/Kolkata`, the location identifies India, and the listing has a secure application URL and description. Each is saved as pending, unverified, and with no fee declaration; admins must inspect it, fill missing details, confirm no candidate fee, and approve it before it appears publicly. Repeated fetches do not overwrite existing records.
 
 Only supported, explicitly configured public ATS boards are fetched. Greenhouse jobs are checked against the board's `first_published` value, while Workday jobs are accepted only when the public career-site API reports `Posted Today`. The supplied company workbook does not include verified ATS identifiers for all 405 companies, so remaining connections must be identified and added by an administrator. This deliberately does not scrape arbitrary career pages or search results. Other ATS providers without a supported, verified public job API are not fetched.
 
