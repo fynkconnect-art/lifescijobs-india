@@ -7,13 +7,14 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "tsx --test tests/job-feeds.test.ts",
+    "test": "tsx --test tests/job-feeds.test.ts tests/news.test.ts",
     "seed:companies": "tsx scripts/import-companies.ts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.6.1",
     "@supabase/supabase-js": "^2.49.4",
     "exceljs": "^4.4.0",
+    "fast-xml-parser": "5.12.1",
     "next": "^15.2.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
