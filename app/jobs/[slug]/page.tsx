@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { JobCard } from "@/components/job-card";
+import { indiaDateKey } from "@/lib/india-date";
 import { getJob, getJobs } from "@/lib/jobs";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
@@ -14,7 +15,9 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
 export default async function JobDetailPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
   const job = await getJob(slug);
-  if (!job || (job.last_date && job.last_date < new Date().toISOString().slice(0, 10)) || !job.last_verified_date || job.last_verified_date < new Date(Date.now() - 45 * 86400000).toISOString().slice(0, 10)) notFound();
+  const today = indiaDateKey(new Date());
+  const verificationCutoff = indiaDateKey(new Date(Date.now() - 45 * 86400000));
+  if (!job || (job.last_date && job.last_date < today) || !job.last_verified_date || job.last_verified_date < verificationCutoff) notFound();
   const adminClient = createSupabaseAdminClient();
   if (adminClient) {
     const { data: counts, error: countError } = await adminClient.from("jobs").select("views").eq("id", job.id).maybeSingle();

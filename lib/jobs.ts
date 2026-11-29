@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { indiaDateKey } from "@/lib/india-date";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export type Job = {
@@ -58,8 +59,8 @@ export async function getJobs(filters: Record<string, string | string[] | undefi
   if (error) throw new Error(`Could not load job listings: ${error.message}`);
   if (!data) return [];
 
-  const today = new Date().toISOString().slice(0, 10);
-  const cutoff = new Date(Date.now() - 45 * 86400000).toISOString().slice(0, 10);
+  const today = indiaDateKey(new Date());
+  const cutoff = indiaDateKey(new Date(Date.now() - 45 * 86400000));
   const getAll = (value: string | string[] | undefined) => (Array.isArray(value) ? value : value ? [value] : []);
   const q = String(filters.q || "").trim().toLowerCase();
   const location = String(filters.location || "").trim().toLowerCase();

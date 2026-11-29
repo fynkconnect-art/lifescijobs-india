@@ -160,6 +160,12 @@ body { background: var(--paper); color: var(--ink); font-family: Inter, ui-sans-
 .paper-edition strong { color: #7152ea; }
 .paper-intro h1 { margin: 17px 0 5px; color: #201a30; font-size: clamp(36px, 5vw, 52px); font-weight: 850; letter-spacing: -.06em; line-height: 1.05; }
 .paper-intro > p { max-width: 630px; margin: 10px 0 0; color: #625b75; font-size: 14px; line-height: 1.6; }
+.paper-hero-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 17px; }
+.paper-hero-action { display: inline-flex; min-height: 42px; align-items: center; justify-content: center; padding: 0 16px; border: 1px solid transparent; border-radius: 12px; font-size: 12px; font-weight: 750; text-decoration: none; }
+.paper-hero-action-primary { background: #7357f5; color: #fff; }
+.paper-hero-action-primary:hover { background: #5b3ddd; }
+.paper-hero-action-secondary { border-color: #e9e5f3; background: #fff; color: #554e68; }
+.paper-hero-action-secondary:hover { border-color: #c9bdfb; background: #f2eeff; color: #6042df; }
 .paper-search-box { position: relative; margin-top: -1px; padding: 17px; border: 1px solid #ece9f4; border-radius: 20px; background: #fff; box-shadow: 0 12px 32px #30245c0d; }
 .paper-search-form { display: grid; grid-template-columns: minmax(240px, 1.5fr) minmax(130px, .7fr) minmax(200px, 1fr) auto; align-items: end; gap: 10px; }
 .paper-search-form label, .paper-more-filter-fields label { display: flex; flex-direction: column; gap: 6px; color: #554e68; font-size: 11px; font-weight: 700; }
@@ -172,6 +178,8 @@ body { background: var(--paper); color: var(--ink); font-family: Inter, ui-sans-
 .paper-shortcuts > button, .paper-more-filters summary { padding: 6px 10px; border: 1px solid #e9e5f3; border-radius: 999px; background: #faf9fd; color: #554e68; font-size: 11px; font-weight: 650; cursor: pointer; }
 .paper-shortcuts > button:hover, .paper-more-filters summary:hover { border-color: #c9bdfb; background: #f2eeff; color: #6042df; }
 .paper-shortcuts > button[aria-pressed="true"] { border-color: #7357f5; background: #7357f5; color: #fff; }
+.paper-trust-line { display: flex; flex-wrap: wrap; gap: 5px 12px; margin: 13px 0 0; color: #706a81; font-size: 10px; font-weight: 650; line-height: 1.6; }
+.paper-trust-line > span + span::before { margin-right: 12px; color: #a39bad; content: "·"; }
 .paper-more-filters { position: relative; }
 .paper-more-filters summary { list-style: none; }
 .paper-more-filters summary::-webkit-details-marker { display: none; }
@@ -268,6 +276,8 @@ body { background: var(--paper); color: var(--ink); font-family: Inter, ui-sans-
   .today-page { padding-top: 14px; }
   .paper-intro { padding: 19px 16px 21px; border-radius: 20px; }
   .paper-intro h1 { font-size: 38px; }
+  .paper-hero-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .paper-hero-action { padding: 0 10px; font-size: 11px; }
   .paper-search-box { padding: 12px; border-radius: 17px; }
   .paper-search-form { grid-template-columns: 1fr; }
   .paper-search-form .paper-keyword { grid-column: auto; }
@@ -287,6 +297,12 @@ body { background: var(--paper); color: var(--ink); font-family: Inter, ui-sans-
 .paper-intro { padding: 25px 28px; border-radius: 20px; background: #f1effb; }
 .paper-intro h1 { max-width: 760px; font-size: clamp(32px, 4vw, 44px); letter-spacing: -.045em; }
 .paper-intro > p { margin-top: 8px; }
+.paper-hero-action-primary { background: var(--brand); color: #fff; }
+.paper-hero-action-primary:hover { background: var(--brand-dark); }
+.paper-hero-action-secondary { border-color: #e3dacb; background: #fffdfa; color: #51483f; }
+.paper-hero-action-secondary:hover { border-color: #d7aaa4; background: var(--brand-soft); color: var(--brand-dark); }
+.paper-trust-line { color: #6d665d; }
+.paper-trust-line > span + span::before { color: #a69e92; }
 .paper-search-box { margin-top: 14px; border-radius: 16px; box-shadow: 0 4px 16px #30245c08; }
 .paper-shortcuts { gap: 8px; }
 .paper-shortcuts > span { margin-right: 4px; }
@@ -358,6 +374,7 @@ body { background: var(--paper); color: var(--ink); font-family: Inter, ui-sans-
 @media (max-width: 480px) {
   .paper-intro { padding: 20px 17px; border-radius: 16px; }
   .paper-intro h1 { font-size: 34px; }
+  .paper-hero-actions { grid-template-columns: 1fr; }
   .paper-search-box { margin-top: 10px; }
   .paper-more-filter-fields { position: static; width: 100%; margin-top: 8px; }
   .paper-results-heading h2 { font-size: 19px; }

@@ -121,14 +121,32 @@ export function TodayJobsBoard({ jobs, today }: { jobs: Job[]; today: string }) 
       <div className="today-wrap today-home-layout">
         <section className="paper-intro" aria-labelledby="home-title">
           <div className="paper-edition">
-            <span>TODAY IN INDIA</span>
+            <span>INDIA&apos;S DAILY LIFE-SCIENCE CLASSIFIEDS</span>
             <strong>{formattedDate}</strong>
           </div>
-          <h1 id="home-title">Find today’s life-science jobs</h1>
-          <p>Verified pharma, biotech and healthcare opportunities across India.</p>
+          <h1 id="home-title">Today’s life-science jobs, verified.</h1>
+          <p>Fresh openings in pharma, biotech and healthcare across India. No ads or clutter; expired listings are hidden, and applying is always free.</p>
+          <div className="paper-hero-actions">
+            <a className="paper-hero-action paper-hero-action-primary" href="#search-jobs">Find jobs</a>
+            <a
+              className="paper-hero-action paper-hero-action-secondary"
+              href="#jobs-title"
+              onClick={() => {
+                setSearchText("");
+                setQuery("");
+                setQualification("");
+                setExperience("Fresher");
+                setCity("");
+                setField("");
+                setJobType("");
+              }}
+            >
+              Freshers, start here
+            </a>
+          </div>
         </section>
 
-        <section className="paper-search-box" aria-label="Search and filter jobs">
+        <section id="search-jobs" className="paper-search-box" aria-label="Search and filter jobs">
           <form className="paper-search-form" onSubmit={(event) => { event.preventDefault(); setQuery(searchText.trim()); }}>
             <label className="paper-keyword">Role, company or skill
               <input value={searchText} onChange={(event) => { setSearchText(event.currentTarget.value); setQuery(event.currentTarget.value.trim()); }} placeholder="e.g. Drug safety or GCP" />
@@ -170,6 +188,12 @@ export function TodayJobsBoard({ jobs, today }: { jobs: Job[]; today: string }) 
               </div>
             </details>
           </div>
+          <p className="paper-trust-line" aria-label="Job listing details">
+            <span>Updated daily</span>
+            <span>{jobs.length} {jobs.length === 1 ? "new job" : "new jobs"} today</span>
+            <span>Official apply links</span>
+            <span>No application fees</span>
+          </p>
         </section>
 
         <section className="paper-list-section" aria-labelledby="jobs-title">
