@@ -24,6 +24,10 @@ const NEWS_FEEDS: NewsFeed[] = [
     source: "European Medicines Agency",
     url: "https://www.ema.europa.eu/en/news.xml",
   },
+  {
+    source: "Express Pharma (India)",
+    url: "https://www.expresspharma.in/feed/",
+  },
 ];
 
 const parser = new XMLParser({ ignoreAttributes: false, trimValues: true });

@@ -45,10 +45,13 @@ test("RSS news parsing excludes stale and off-source links", () => {
 test("latest pharma news combines feeds and returns newest articles first", async () => {
   const now = Date.now();
   const fetcher: typeof fetch = async (input) => {
-    const isFda = String(input).includes("fda.gov");
-    const source = isFda ? "www.fda.gov" : "www.ema.europa.eu";
-    const title = isFda ? "FDA announcement" : "EMA announcement";
-    const publishedAt = new Date(now - (isFda ? 10 : 20) * 60 * 1000).toUTCString();
+    const host = new URL(String(input)).hostname;
+    const isFda = host === "www.fda.gov";
+    const isEma = host === "www.ema.europa.eu";
+    const source = isFda ? "www.fda.gov" : isEma ? "www.ema.europa.eu" : "www.expresspharma.in";
+    const title = isFda ? "FDA announcement" : isEma ? "EMA announcement" : "India pharma announcement";
+    const minutesAgo = isFda ? 10 : isEma ? 20 : 30;
+    const publishedAt = new Date(now - minutesAgo * 60 * 1000).toUTCString();
     return new Response(`<rss><channel><item>
       <title>${title}</title>
       <link>https://${source}/news/example</link>
@@ -59,6 +62,6 @@ test("latest pharma news combines feeds and returns newest articles first", asyn
 
   const result = await fetchLatestPharmaNews(fetcher);
 
-  assert.deepEqual(result.items.map((item) => item.title), ["FDA announcement", "EMA announcement"]);
-  assert.deepEqual(result.items.map((item) => item.source), ["U.S. FDA", "European Medicines Agency"]);
+  assert.deepEqual(result.items.map((item) => item.title), ["FDA announcement", "EMA announcement", "India pharma announcement"]);
+  assert.deepEqual(result.items.map((item) => item.source), ["U.S. FDA", "European Medicines Agency", "Express Pharma (India)"]);
 });

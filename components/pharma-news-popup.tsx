@@ -83,7 +83,7 @@ export function PharmaNewsPopup() {
             </article>
           ))}
         </div>
-        <p className="pharma-news-attribution">Headlines and summaries from FDA and EMA. Read full articles at the source.</p>
+        <p className="pharma-news-attribution">Headlines and summaries from FDA, EMA and Express Pharma. Read full articles at the source.</p>
       </aside>
       {!isOpen && (
         <button
