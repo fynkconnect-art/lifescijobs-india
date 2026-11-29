@@ -4,7 +4,7 @@ import { SiteHeader } from "@/components/site-header";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: { default: "PharmaPatrika | India’s Daily Life-Science Jobs & Classifieds", template: "%s | PharmaPatrika" },
+  title: { default: "PharmaPatrika | India’s Daily Life-Science Jobs", template: "%s | PharmaPatrika" },
   description: "India’s daily edition of verified pharma, biotech, clinical research and healthcare jobs.",
   metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000"),
 };

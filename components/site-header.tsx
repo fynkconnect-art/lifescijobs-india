@@ -8,7 +8,7 @@ export function SiteHeader() {
         <Link href="/" className="today-brand" aria-label="PharmaPatrika home">
           <Image
             src="/brand/pharmapatrika-logo.svg"
-            alt="PharmaPatrika — India’s Daily Life-Science Jobs & Classifieds"
+            alt="PharmaPatrika — India’s Daily Life-Science Jobs"
             width={1167}
             height={300}
             priority

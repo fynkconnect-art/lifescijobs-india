@@ -4,7 +4,7 @@ export function SiteFooter() {
   return (
     <footer className="today-footer">
       <div className="today-wrap today-footer-inner">
-        <p>PharmaPatrika · India’s daily life-science jobs &amp; classifieds.</p>
+        <p>PharmaPatrika · India’s daily life-science jobs.</p>
         <div>
           <Link href="/jobs">Find jobs</Link>
           <Link href="/companies">Companies</Link>
