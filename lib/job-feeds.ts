@@ -40,6 +40,8 @@ type FeedJob = {
   employmentLabel?: string;
 };
 
+const FEED_LOOKBACK_DAYS = 7;
+
 const INDIA_CITIES: Record<string, string> = {
   Ahmedabad: "Gujarat",
   Bengaluru: "Karnataka",
@@ -85,6 +87,30 @@ function sourceDate(value: number | string | undefined) {
   if (value === undefined || value === null || value === "") return null;
   const date = typeof value === "number" ? new Date(value) : new Date(value);
   return Number.isNaN(date.getTime()) ? null : indiaDateKey(date);
+}
+
+function indiaDateDaysBefore(today: string, days: number) {
+  const midnight = Date.parse(`${today}T00:00:00+05:30`);
+  return indiaDateKey(new Date(midnight - days * 24 * 60 * 60 * 1000));
+}
+
+function isRecentIndiaDate(date: string | null, today: string) {
+  return date !== null && date >= indiaDateDaysBefore(today, FEED_LOOKBACK_DAYS) && date <= today;
+}
+
+function isRecentSourceDate(value: number | string | undefined, today: string) {
+  return isRecentIndiaDate(sourceDate(value), today);
+}
+
+function workdayPostedDate(value: string, today: string) {
+  const postedOn = value.trim().toLowerCase();
+  if (postedOn === "posted today") return today;
+  if (postedOn === "posted yesterday") return indiaDateDaysBefore(today, 1);
+  const match = /^posted (\d+) days? ago$/.exec(postedOn);
+  const days = match ? Number(match[1]) : NaN;
+  return Number.isInteger(days) && days > 0 && days <= FEED_LOOKBACK_DAYS
+    ? indiaDateDaysBefore(today, days)
+    : null;
 }
 
 function text(value: unknown) {
@@ -160,12 +186,11 @@ function records(value: unknown, key: string, provider: string): Record<string, 
     return (value as Record<string, Record<string, unknown>[]>)[key];
 }
 
-async function fetchGreenhouse(boardKey: string): Promise<FeedJob[]> {
+async function fetchGreenhouse(boardKey: string, today: string): Promise<FeedJob[]> {
     const board = encodeURIComponent(boardKey);
     const boardPayload = await requestJson(`https://boards-api.greenhouse.io/v1/boards/${board}/jobs`, "Greenhouse");
     const jobs = records(boardPayload, "jobs", "Greenhouse") as FeedJob[];
-    const today = indiaDateKey(new Date());
-    const candidates = jobs.filter((job) => job.id !== undefined && sourceDate(job.updated_at) === today);
+    const candidates = jobs.filter((job) => job.id !== undefined && isRecentSourceDate(job.updated_at, today));
     const details: FeedJob[] = [];
     for (let index = 0; index < candidates.length; index += 5) {
       const batch = candidates.slice(index, index + 5);
@@ -192,7 +217,7 @@ function parseWorkdayBoardKey(value: string): WorkdayBoard {
     return { host: `${match[1]}.${match[2]}.myworkdayjobs.com`, tenant: match[1], site: match[3] };
 }
 
-async function fetchWorkday(boardKey: string): Promise<FeedJob[]> {
+async function fetchWorkday(boardKey: string, today: string): Promise<FeedJob[]> {
     const board = parseWorkdayBoardKey(boardKey);
     const api = `https://${board.host}/wday/cxs/${encodeURIComponent(board.tenant)}/${encodeURIComponent(board.site)}`;
     const pageSize = 20;
@@ -219,7 +244,7 @@ async function fetchWorkday(boardKey: string): Promise<FeedJob[]> {
       }
     }
 
-    const candidates = listings.filter((job) => job.externalPath && /^posted today$/i.test(text(job.postedOn)));
+    const candidates = listings.filter((job) => job.externalPath && workdayPostedDate(text(job.postedOn), today));
     const details: FeedJob[] = [];
     for (let index = 0; index < candidates.length; index += 5) {
       const batch = candidates.slice(index, index + 5);
@@ -250,7 +275,7 @@ async function fetchWorkday(boardKey: string): Promise<FeedJob[]> {
 
 type SmartRecruitersPage = { content: Record<string, unknown>[]; totalFound: number };
 
-async function fetchSmartRecruiters(boardKey: string): Promise<FeedJob[]> {
+async function fetchSmartRecruiters(boardKey: string, today: string): Promise<FeedJob[]> {
     const board = encodeURIComponent(boardKey);
     const pageSize = 100;
     const fetchPage = async (offset: number): Promise<SmartRecruitersPage> => {
@@ -277,9 +302,8 @@ async function fetchSmartRecruiters(boardKey: string): Promise<FeedJob[]> {
       }
     }
 
-    const today = indiaDateKey(new Date());
     const candidates = postings.filter((posting) =>
-      posting.id && sourceDate(text(posting.releasedDate)) === today,
+      posting.id && isRecentSourceDate(text(posting.releasedDate), today),
     );
     const details: FeedJob[] = [];
     for (let index = 0; index < candidates.length; index += 5) {
@@ -328,10 +352,10 @@ async function fetchSmartRecruiters(boardKey: string): Promise<FeedJob[]> {
     return details;
 }
 
-async function fetchFeed(source: FeedSource): Promise<FeedJob[]> {
-    if (source.provider === "greenhouse") return fetchGreenhouse(source.board_key);
-    if (source.provider === "workday") return fetchWorkday(source.board_key);
-    if (source.provider === "smartrecruiters") return fetchSmartRecruiters(source.board_key);
+async function fetchFeed(source: FeedSource, today: string): Promise<FeedJob[]> {
+    if (source.provider === "greenhouse") return fetchGreenhouse(source.board_key, today);
+    if (source.provider === "workday") return fetchWorkday(source.board_key, today);
+    if (source.provider === "smartrecruiters") return fetchSmartRecruiters(source.board_key, today);
     const board = encodeURIComponent(source.board_key);
 
   const endpoint = source.provider === "lever"
@@ -357,7 +381,7 @@ async function fetchFeed(source: FeedSource): Promise<FeedJob[]> {
 function postedDate(source: FeedSource, job: FeedJob, today: string) {
   if (source.provider === "lever") return sourceDate(job.createdAt);
   if (source.provider === "ashby" || source.provider === "smartrecruiters") return sourceDate(job.publishedAt);
-  if (source.provider === "workday") return /^posted today$/i.test(text(job.postedOn)) ? today : null;
+  if (source.provider === "workday") return workdayPostedDate(text(job.postedOn), today);
   return sourceDate(job.first_published);
 }
 
@@ -383,8 +407,7 @@ export async function fetchTodayJobs(supabase: SupabaseClient) {
     .from("company_job_sources")
     .select("id, company_id, provider, board_key, domain, role_category, companies(slug)")
     .eq("active", true)
-    .eq("official_source_confirmed", true)
-    .limit(20);
+    .eq("official_source_confirmed", true);
   if (error) throw new Error(`Could not load active job feeds: ${error.message}`);
   const today = indiaDateKey(new Date());
   const results: { source: string; fetched: number; added: number; skipped: number; error?: string }[] = [];
@@ -393,7 +416,7 @@ export async function fetchTodayJobs(supabase: SupabaseClient) {
     const batch = (sources || []).slice(index, index + 5) as FeedSource[];
     const batchResults = await Promise.all(batch.map(async (source) => {
       try {
-        const jobs = await fetchFeed(source);
+        const jobs = await fetchFeed(source, today);
         const rows = jobs.flatMap((job) => {
           const title = text(job.title).trim();
           const location = locationText(source, job);
@@ -401,7 +424,7 @@ export async function fetchTodayJobs(supabase: SupabaseClient) {
           const date = postedDate(source, job, today);
           const applyUrl = applicationUrl(source, job);
           const description = plainDescription(job);
-          if (!job.id || !title || date !== today || !isIndiaLocation(location) || !applyUrl || !description) return [];
+          if (!job.id || !title || !isRecentIndiaDate(date, today) || !isIndiaLocation(location) || !applyUrl || !description) return [];
           const externalId = String(job.id);
           const suffix = createHash("sha256").update(`${source.id}:${externalId}`).digest("hex").slice(0, 10);
           const loc = locationFields(location);
@@ -424,7 +447,7 @@ export async function fetchTodayJobs(supabase: SupabaseClient) {
             job_type: text(job.employmentType) || text(job.employmentLabel) || text(job.categories?.commitment) || null,
             apply_url: applyUrl,
             apply_email: null,
-            posted_date: today,
+            posted_date: date,
             last_date: null,
             status: "pending",
             source: "feed",

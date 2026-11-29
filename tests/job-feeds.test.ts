@@ -22,9 +22,7 @@ function fakeSupabase(sources: object[]) {
             return {
               eq() {
                 return {
-                  eq() {
-                    return { limit: async () => ({ data: sources, error: null }) };
-                  },
+                  eq: async () => ({ data: sources, error: null }),
                 };
               },
             };
@@ -45,6 +43,17 @@ function fakeSupabase(sources: object[]) {
     },
   } as unknown as SupabaseClient;
   return { client, inserted };
+}
+
+function indiaDateKey(date: Date) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${values.year}-${values.month}-${values.day}`;
 }
 
 function greenhouseSource() {
@@ -101,7 +110,7 @@ function greenhouseResponse(firstPublished: string) {
   };
 }
 
-test("Greenhouse imports only jobs first published today with clean descriptions", async (t) => {
+test("Greenhouse imports recent jobs with clean descriptions", async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => {
     globalThis.fetch = originalFetch;
@@ -119,12 +128,28 @@ test("Greenhouse imports only jobs first published today with clean descriptions
   assert.equal(inserted[0].verified, false);
 });
 
-test("Greenhouse excludes jobs updated today but first published earlier", async (t) => {
+test("Greenhouse catches up recent jobs published before today's poll", async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => {
     globalThis.fetch = originalFetch;
   });
-  globalThis.fetch = greenhouseResponse(new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString()) as typeof fetch;
+  const published = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+  globalThis.fetch = greenhouseResponse(published.toISOString()) as typeof fetch;
+  const { client, inserted } = fakeSupabase([greenhouseSource()]);
+
+  const result = await fetchTodayJobs(client);
+
+  assert.equal(result.added, 1);
+  assert.equal(inserted[0].posted_date, indiaDateKey(published));
+});
+
+test("Greenhouse excludes jobs outside the seven-day catch-up window", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const published = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+  globalThis.fetch = greenhouseResponse(published.toISOString()) as typeof fetch;
   const { client, inserted } = fakeSupabase([greenhouseSource()]);
 
   const result = await fetchTodayJobs(client);
@@ -133,7 +158,7 @@ test("Greenhouse excludes jobs updated today but first published earlier", async
   assert.equal(inserted.length, 0);
 });
 
-test("Workday paginates and imports only postings marked Posted Today", async (t) => {
+test("Workday paginates and catches up postings from earlier in the week", async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => {
     globalThis.fetch = originalFetch;
@@ -147,20 +172,20 @@ test("Workday paginates and imports only postings marked Posted Today", async (t
         return new Response(JSON.stringify({
           total: 21,
           jobPostings: Array.from({ length: 20 }, (_, index) => ({
-            title: `Old job ${index}`,
-            externalPath: `/job/Old_${index}`,
+            title: index === 0 ? "Clinical Data Associate" : `Old job ${index}`,
+            externalPath: index === 0 ? "/job/Hyderabad/Clinical-Data-Associate_R123" : `/job/Old_${index}`,
             locationsText: "India",
-            postedOn: "Posted 3 Days Ago",
+            postedOn: index === 0 ? "Posted 3 Days Ago" : "Posted 30 Days Ago",
           })),
         }), { status: 200 });
       }
       return new Response(JSON.stringify({
         total: 21,
         jobPostings: [{
-          title: "Clinical Data Associate",
-          externalPath: "/job/Hyderabad/Clinical-Data-Associate_R123",
+          title: "Old job 20",
+          externalPath: "/job/Old_20",
           locationsText: "Hyderabad, Telangana, India",
-          postedOn: "Posted Today",
+          postedOn: "Posted 30 Days Ago",
         }],
       }), { status: 200 });
     }
@@ -169,7 +194,7 @@ test("Workday paginates and imports only postings marked Posted Today", async (t
         title: "Clinical Data Associate",
         jobReqId: "R123",
         location: "Hyderabad, Telangana, India",
-        postedOn: "Posted Today",
+        postedOn: "Posted 3 Days Ago",
         jobDescription: "<p>Analyze clinical trial data</p>",
       },
     }), { status: 200 });
@@ -179,8 +204,29 @@ test("Workday paginates and imports only postings marked Posted Today", async (t
   const result = await fetchTodayJobs(client);
 
   assert.equal(result.added, 1);
+  assert.equal(inserted[0].posted_date, indiaDateKey(new Date(Date.now() - 3 * 24 * 60 * 60 * 1000)));
   assert.equal(inserted[0].description, "Analyze clinical trial data");
   assert.equal(inserted[0].apply_url, "https://example.wd1.myworkdayjobs.com/job/Hyderabad/Clinical-Data-Associate_R123");
+});
+
+test("fetches more than twenty configured official feeds", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = (async () => new Response("[]", { status: 200 })) as typeof fetch;
+  const sources = Array.from({ length: 21 }, (_, index) => ({
+    ...greenhouseSource(),
+    id: `source-${index}`,
+    provider: "lever" as const,
+    board_key: `board-${index}`,
+  }));
+  const { client } = fakeSupabase(sources);
+
+  const result = await fetchTodayJobs(client);
+
+  assert.equal(result.sources, 21);
+  assert.equal(result.results.length, 21);
 });
 
 test("SmartRecruiters paginates and uses the public posting details", async (t) => {
@@ -189,7 +235,7 @@ test("SmartRecruiters paginates and uses the public posting details", async (t) 
     globalThis.fetch = originalFetch;
   });
   const now = new Date().toISOString();
-  const oldDate = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+  const oldDate = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
   globalThis.fetch = (async (input) => {
     const url = String(input);
     if (url.endsWith("limit=100&offset=0")) {

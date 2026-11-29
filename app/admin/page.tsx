@@ -68,7 +68,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       </section>
       <section className="mt-7 rounded-xl border border-slate-200 bg-white p-5">
         <h2 className="text-xl font-bold text-ink">Automatic job feeds</h2>
-        <p className="mt-1 text-sm text-slate-500">Connect an official Lever, Ashby, Greenhouse, Workday, or SmartRecruiters board. Only postings published today in India, with an India location, are imported as pending and unverified.</p>
+        <p className="mt-1 text-sm text-slate-500">Connect an official Lever, Ashby, Greenhouse, Workday, or SmartRecruiters board. Postings from the last seven days in India are imported as pending and unverified.</p>
         <form action="/api/admin/job-sources" method="post" className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="text-xs font-semibold text-slate-600">Company<select required name="company_id" defaultValue="" className="mt-1 w-full rounded border border-slate-200 px-2 py-2 text-sm"><option value="" disabled>Select company</option>{companyOptions?.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select></label>
           <label className="text-xs font-semibold text-slate-600">ATS provider<select required name="provider" defaultValue="lever" className="mt-1 w-full rounded border border-slate-200 px-2 py-2 text-sm"><option value="lever">Lever</option><option value="ashby">Ashby</option><option value="greenhouse">Greenhouse</option><option value="workday">Workday</option><option value="smartrecruiters">SmartRecruiters</option></select></label>
