@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { PharmaNewsItem } from "@/lib/news";
 
 const SEEN_KEY = "pharmapatrika-pharma-news-seen";
@@ -17,8 +17,8 @@ function indiaDateKey() {
 }
 
 export function PharmaNewsPopup() {
-  const dialogRef = useRef<HTMLDialogElement>(null);
   const [items, setItems] = useState<PharmaNewsItem[]>([]);
+  const [isOpen, setIsOpen] = useState(false);
 
   useEffect(() => {
     if (window.localStorage.getItem(SEEN_KEY) === indiaDateKey()) return;
@@ -32,6 +32,7 @@ export function PharmaNewsPopup() {
         if (news.length) {
           window.localStorage.setItem(SEEN_KEY, indiaDateKey());
           setItems(news);
+          setIsOpen(window.matchMedia("(min-width: 1200px)").matches);
         }
       })
       .catch((error: unknown) => {
@@ -41,56 +42,61 @@ export function PharmaNewsPopup() {
     return () => controller.abort();
   }, []);
 
-  useEffect(() => {
-    if (items.length && dialogRef.current && !dialogRef.current.open) {
-      dialogRef.current.showModal();
-    }
-  }, [items]);
-
-  function closePopup() {
-    if (dialogRef.current?.open) dialogRef.current.close();
+  function closePanel() {
+    setIsOpen(false);
   }
 
+  if (!items.length) return null;
+
   return (
-    <dialog
-      className="pharma-news-dialog"
-      ref={dialogRef}
-      aria-labelledby="pharma-news-title"
-      onCancel={(event) => {
-        event.preventDefault();
-        closePopup();
-      }}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) closePopup();
-      }}
-    >
-      <div className="pharma-news-heading">
-        <div>
-          <p>DAILY PHARMA BRIEFING</p>
-          <h2 id="pharma-news-title">Today in Pharma</h2>
+    <>
+      <aside
+        id="pharma-news-panel"
+        className={`pharma-news-panel${isOpen ? " is-open" : ""}`}
+        aria-labelledby="pharma-news-title"
+        aria-hidden={!isOpen}
+        inert={!isOpen}
+      >
+        <div className="pharma-news-heading">
+          <div>
+            <p>DAILY PHARMA BRIEFING</p>
+            <h2 id="pharma-news-title">Today in Pharma</h2>
+          </div>
+          <button className="pharma-news-close" type="button" onClick={closePanel} aria-label="Close pharma news">×</button>
         </div>
-        <button className="pharma-news-close" type="button" onClick={closePopup} aria-label="Close pharma news">×</button>
-      </div>
-      <div className="pharma-news-list">
-        {items.map((item) => (
-          <article className="pharma-news-item" key={item.url}>
-            <p className="pharma-news-meta">
-              <span>{item.source}</span>
-              <time dateTime={item.published_at}>
-                {new Intl.DateTimeFormat("en-IN", {
-                  timeZone: "Asia/Kolkata",
-                  day: "numeric",
-                  month: "short",
-                  year: "numeric",
-                }).format(new Date(item.published_at))}
-              </time>
-            </p>
-            <h3><a href={item.url} target="_blank" rel="noopener noreferrer">{item.title}</a></h3>
-            {item.summary && <p className="pharma-news-summary">{item.summary}</p>}
-          </article>
-        ))}
-      </div>
-      <p className="pharma-news-attribution">Headlines and summaries from FDA and EMA. Read full articles at the source.</p>
-    </dialog>
+        <div className="pharma-news-list">
+          {items.map((item) => (
+            <article className="pharma-news-item" key={item.url}>
+              <p className="pharma-news-meta">
+                <span>{item.source}</span>
+                <time dateTime={item.published_at}>
+                  {new Intl.DateTimeFormat("en-IN", {
+                    timeZone: "Asia/Kolkata",
+                    day: "numeric",
+                    month: "short",
+                    year: "numeric",
+                  }).format(new Date(item.published_at))}
+                </time>
+              </p>
+              <h3><a href={item.url} target="_blank" rel="noopener noreferrer">{item.title}</a></h3>
+              {item.summary && <p className="pharma-news-summary">{item.summary}</p>}
+            </article>
+          ))}
+        </div>
+        <p className="pharma-news-attribution">Headlines and summaries from FDA and EMA. Read full articles at the source.</p>
+      </aside>
+      {!isOpen && (
+        <button
+          className="pharma-news-tab"
+          type="button"
+          aria-controls="pharma-news-panel"
+          aria-expanded={false}
+          aria-label={`Open pharma news, ${items.length} articles`}
+          onClick={() => setIsOpen(true)}
+        >
+          Today in Pharma <span>{items.length}</span>
+        </button>
+      )}
+    </>
   );
 }
