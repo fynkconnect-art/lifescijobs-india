@@ -209,6 +209,54 @@ test("Workday paginates and catches up postings from earlier in the week", async
   assert.equal(inserted[0].apply_url, "https://example.wd1.myworkdayjobs.com/job/Hyderabad/Clinical-Data-Associate_R123");
 });
 
+test("Workday skips an inaccessible job detail and imports other accessible postings", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/jobs")) {
+      return new Response(JSON.stringify({
+        total: 2,
+        jobPostings: [
+          {
+            title: "Clinical Data Associate",
+            externalPath: "/job/Hyderabad/Clinical-Data-Associate_R123",
+            locationsText: "Hyderabad, Telangana, India",
+            postedOn: "Posted Today",
+          },
+          {
+            title: "Clinical Trial Assistant",
+            externalPath: "/job/Bengaluru/Clinical-Trial-Assistant_R124",
+            locationsText: "Bengaluru, Karnataka, India",
+            postedOn: "Posted Today",
+          },
+        ],
+      }), { status: 200 });
+    }
+    if (url.endsWith("_R123")) return new Response("Forbidden", { status: 403 });
+    return new Response(JSON.stringify({
+      jobPostingInfo: {
+        title: "Clinical Trial Assistant",
+        jobReqId: "R124",
+        location: "Bengaluru, Karnataka, India",
+        postedOn: "Posted Today",
+        jobDescription: "<p>Support clinical trial teams</p>",
+      },
+    }), { status: 200 });
+  }) as typeof fetch;
+  const { client, inserted } = fakeSupabase([workdaySource()]);
+
+  const result = await fetchTodayJobs(client);
+
+  assert.equal(result.results[0].error, undefined);
+  assert.equal(result.results[0].fetched, 2);
+  assert.equal(result.results[0].skipped, 1);
+  assert.equal(result.added, 1);
+  assert.equal(inserted[0].title, "Clinical Trial Assistant");
+});
+
 test("Workday applies its India country facet before paginating", async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => {

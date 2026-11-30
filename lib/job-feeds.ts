@@ -309,7 +309,21 @@ async function fetchWorkday(boardKey: string, today: string): Promise<FeedJob[]>
         if (jobUrl.origin !== `https://${board.host}` || !jobUrl.pathname.startsWith("/job/")) {
           throw new Error("Workday returned a job path outside the official board");
         }
-        const detailPayload = await requestJson(`${api}${jobUrl.pathname}`, "Workday job detail");
+        let detailPayload: unknown;
+        try {
+          detailPayload = await requestJson(`${api}${jobUrl.pathname}`, "Workday job detail");
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== "Workday job detail returned HTTP 403") throw error;
+          console.warn(`Workday job detail is inaccessible; skipping ${jobUrl.toString()}`);
+          return {
+            id: String(job.externalPath),
+            title: text(job.title),
+            location: text(job.locationsText),
+            postedOn: text(job.postedOn),
+            applyUrl: jobUrl.toString(),
+            description: "",
+          };
+        }
         if (!detailPayload || typeof detailPayload !== "object") {
           throw new Error("Workday job detail returned an invalid response");
         }
