@@ -2,6 +2,10 @@ import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { DOMAINS, EDUCATION, JOB_TYPES, ROLE_CATEGORIES } from "@/lib/constants";
 
+function relatedCompanyName(value: { name: string }[] | { name: string } | null | undefined) {
+  return Array.isArray(value) ? value[0]?.name : value?.name;
+}
+
 export default async function AdminPage({ searchParams }: { searchParams: Promise<{ imported?: string; notice?: string }> }) {
   const { supabase, user, role } = await requireUser(["admin", "employer"]);
   if (!supabase || !user) redirect("/admin/login");
@@ -22,17 +26,19 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
   ]);
   return (
     <div className="container py-9">
-      <div className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-sm font-semibold text-brand-700">Site owner tools</p><h1 className="mt-1 text-3xl font-bold text-ink">Admin dashboard</h1></div><form action="/api/auth/logout" method="post"><button className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold">Sign out</button></form></div>
+      <div className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-sm font-semibold text-brand-700">Site owner tools</p><h1 className="mt-1 text-3xl font-bold text-ink">Admin dashboard</h1></div><div className="flex items-center gap-2"><a href="#jobs" className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white">Review {pendingCount || 0} pending jobs</a><form action="/api/auth/logout" method="post"><button className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold">Sign out</button></form></div></div>
       {params.notice && <p role="status" className="mt-4 rounded-lg bg-brand-50 p-3 text-sm text-brand-800">{params.notice === "feed-saved" ? "Official job feed saved." : "Job updated."}{params.notice === "email-warning" ? " Job alert email delivery needs attention; see server logs." : ""}</p>}
       <div className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-5">{[["Pending jobs", pendingCount], ["Live jobs", liveCount], ["Companies", companyCount], ["Reports", reportCount], ["Role guides", roleCount]].map(([label, count]) => <div key={String(label)} className="rounded-xl border border-slate-200 bg-white p-4"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 text-2xl font-bold text-ink">{count || 0}</p></div>)}</div>
-      <section className="mt-8 rounded-xl border border-slate-200 bg-white p-5">
+      <section id="jobs" className="mt-8 rounded-xl border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-bold text-ink">Jobs</h2><p className="mt-1 text-sm text-slate-500">Verify against the official source before approving. Approved listings show the badge.</p></div>
           <form action="/api/admin/jobs/import" method="post" encType="multipart/form-data" className="flex flex-wrap gap-2"><input required type="file" name="file" accept=".csv,text/csv" className="max-w-56 text-xs" /><button className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white">Import jobs CSV</button></form>
         </div>
         {params.imported && <p className="mt-3 text-sm text-brand-700">Imported {params.imported} pending jobs.</p>}
         <div className="mt-5 space-y-4">{(jobs || []).length ? jobs?.map((job) => (
           <form key={job.id} action={`/api/admin/jobs/${job.id}`} method="post" className="grid gap-3 rounded-lg border border-slate-100 p-4 lg:grid-cols-[1fr_150px_150px]">
-            <div className="min-w-0"><p className="font-bold text-ink">{job.title}</p><p className="text-sm text-slate-500">{job.companies?.name || "Company"} · {job.domain} · <span className="font-medium">{job.status}</span>{job.verified ? " · Verified" : ""}</p><p className="mt-1 text-xs text-slate-400">Views {job.views || 0} · Apply clicks {job.apply_clicks || 0}</p>
+            <div className="min-w-0"><p className="font-bold text-ink">{job.title}</p><p className="text-sm text-slate-500">{job.companies?.name || "Company"} · {job.domain} · <span className="font-medium">{job.status}</span>{job.verified ? " · Verified" : ""}</p>
+              {job.apply_url && /^https:\/\//i.test(job.apply_url) ? <a href={job.apply_url} target="_blank" rel="noopener noreferrer" className="mt-2 inline-block text-sm font-semibold text-brand-700 underline">Open application / source link ↗</a> : <p className="mt-2 text-xs text-slate-400">No HTTPS application link available</p>}
+              <p className="mt-1 text-xs text-slate-400">Views {job.views || 0} · Apply clicks {job.apply_clicks || 0}</p>
               <input type="hidden" name="job_id" value={job.id} />
               <details className="mt-3">
                 <summary className="cursor-pointer text-xs font-semibold text-brand-700">Edit listing details</summary>
@@ -79,7 +85,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
           <label className="flex items-start gap-2 text-xs"><input type="checkbox" name="active" value="yes" defaultChecked className="mt-0.5" />Enable daily fetching</label>
           <button className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white sm:col-span-2 lg:col-span-4">Save official feed</button>
         </form>
-        {jobFeeds?.length ? <ul className="mt-5 divide-y divide-slate-100">{jobFeeds.map((feed) => <li key={feed.id} className="py-3 text-sm"><span className="font-semibold">{feed.companies?.[0]?.name || "Company"}</span><span className="text-slate-500"> · {feed.provider} / {feed.board_key} · {feed.active ? "Active" : "Paused"} · Last fetch: {feed.last_fetched_at ? new Date(feed.last_fetched_at).toLocaleString("en-IN") : "Not run"}</span>{feed.last_fetch_error && <p className="mt-1 text-xs text-red-700">{feed.last_fetch_error}</p>}</li>)}</ul> : <p className="mt-4 text-sm text-slate-500">No feeds configured. Company career pages are not treated as job feeds automatically.</p>}
+        {jobFeeds?.length ? <ul className="mt-5 divide-y divide-slate-100">{jobFeeds.map((feed) => <li key={feed.id} className="py-3 text-sm"><span className="font-semibold">{relatedCompanyName(feed.companies) || "Company"}</span><span className="text-slate-500"> · {feed.provider} / {feed.board_key} · {feed.active ? "Active" : "Paused"} · Last fetch: {feed.last_fetched_at ? new Date(feed.last_fetched_at).toLocaleString("en-IN") : "Not run"}</span>{feed.last_fetch_error && <p className="mt-1 text-xs text-red-700">{feed.last_fetch_error}</p>}</li>)}</ul> : <p className="mt-4 text-sm text-slate-500">No feeds configured. Company career pages are not treated as job feeds automatically.</p>}
       </section>
       <section className="mt-7 rounded-xl border border-slate-200 bg-white p-5"><h2 className="text-xl font-bold text-ink">Recent job reports</h2>{reports?.length ? <ul className="mt-3 divide-y divide-slate-100">{reports.map((report) => <li key={report.id} className="py-3 text-sm"><span className="font-semibold">{report.reason}</span><span className="text-slate-500"> · {report.jobs?.[0]?.title || "Job removed"} · {new Date(report.created_at).toLocaleDateString("en-IN")}</span></li>)}</ul> : <p className="mt-2 text-sm text-slate-500">No user reports received.</p>}</section>
       <div className="mt-7 grid gap-6 lg:grid-cols-2">

@@ -209,6 +209,197 @@ test("Workday paginates and catches up postings from earlier in the week", async
   assert.equal(inserted[0].apply_url, "https://example.wd1.myworkdayjobs.com/job/Hyderabad/Clinical-Data-Associate_R123");
 });
 
+test("Workday applies its India country facet before paginating", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const indiaFacetId = "india-country-id";
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/jobs")) {
+      const request = JSON.parse(String(init?.body)) as {
+        offset: number;
+        appliedFacets: Record<string, string[]>;
+      };
+      if (!Object.keys(request.appliedFacets).length) {
+        return new Response(JSON.stringify({
+          total: 2000,
+          jobPostings: [],
+          facets: [{
+            facetParameter: "locationMainGroup",
+            values: [{
+              facetParameter: "locationCountry",
+              descriptor: "Country",
+              values: [{ descriptor: "India", id: indiaFacetId }],
+            }],
+          }],
+        }), { status: 200 });
+      }
+      assert.deepEqual(request.appliedFacets, { locationCountry: [indiaFacetId] });
+      if (request.offset === 0) {
+        return new Response(JSON.stringify({
+          total: 1,
+          jobPostings: [{
+            title: "Clinical Data Associate",
+            externalPath: "/job/Hyderabad/Clinical-Data-Associate_R123",
+            locationsText: "Hyderabad, Telangana, India",
+            postedOn: "Posted Today",
+          }],
+        }), { status: 200 });
+      }
+      assert.fail(`Unexpected Workday offset ${request.offset}`);
+    }
+    return new Response(JSON.stringify({
+      jobPostingInfo: {
+        title: "Clinical Data Associate",
+        jobReqId: "R123",
+        location: "Hyderabad, Telangana, India",
+        postedOn: "Posted Today",
+        jobDescription: "<p>Analyze clinical trial data</p>",
+      },
+    }), { status: 200 });
+  }) as typeof fetch;
+  const { client, inserted } = fakeSupabase([workdaySource()]);
+
+  const result = await fetchTodayJobs(client);
+
+  assert.equal(result.added, 1);
+  assert.equal(inserted.length, 1);
+  assert.equal(inserted[0].title, "Clinical Data Associate");
+});
+
+test("Workday filters by all India locations when no country facet exists", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const indiaLocationIds = ["hyderabad-id", "bangalore-id"];
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/jobs")) {
+      const request = JSON.parse(String(init?.body)) as {
+        offset: number;
+        appliedFacets: Record<string, string[]>;
+      };
+      if (!Object.keys(request.appliedFacets).length) {
+        return new Response(JSON.stringify({
+          total: 500,
+          jobPostings: [],
+          facets: [{
+            facetParameter: "locationMainGroup",
+            values: [{
+              facetParameter: "locations",
+              descriptor: "Locations",
+              values: [
+                { descriptor: "Hyderabad, Telangana, India", id: indiaLocationIds[0] },
+                { descriptor: "Bengaluru, Karnataka, India", id: indiaLocationIds[1] },
+                { descriptor: "Chicago, Illinois, United States", id: "us-location-id" },
+              ],
+            }],
+          }],
+        }), { status: 200 });
+      }
+      assert.deepEqual(request.appliedFacets, { locations: indiaLocationIds });
+      return new Response(JSON.stringify({
+        total: 1,
+        jobPostings: [{
+          title: "Clinical Trial Assistant",
+          externalPath: "/job/Hyderabad/Clinical-Trial-Assistant_R124",
+          locationsText: "Hyderabad, Telangana, India",
+          postedOn: "Posted Today",
+        }],
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+      jobPostingInfo: {
+        title: "Clinical Trial Assistant",
+        jobReqId: "R124",
+        location: "Hyderabad, Telangana, India",
+        postedOn: "Posted Today",
+        jobDescription: "<p>Support clinical trial teams</p>",
+      },
+    }), { status: 200 });
+  }) as typeof fetch;
+  const { client, inserted } = fakeSupabase([workdaySource()]);
+
+  const result = await fetchTodayJobs(client);
+
+  assert.equal(result.added, 1);
+  assert.equal(inserted.length, 1);
+  assert.equal(inserted[0].title, "Clinical Trial Assistant");
+});
+
+test("Workday searches India when the board has no usable location facets", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const searchTexts: string[] = [];
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/jobs")) {
+      const request = JSON.parse(String(init?.body)) as { searchText: string; offset: number };
+      searchTexts.push(request.searchText);
+      if (!request.searchText) {
+        return new Response(JSON.stringify({ total: 1607, jobPostings: [], facets: [] }), { status: 200 });
+      }
+      assert.equal(request.searchText, "India");
+      return new Response(JSON.stringify({
+        total: 1,
+        jobPostings: [{
+          title: "Laboratory Assistant",
+          externalPath: "/job/Bengaluru/Laboratory-Assistant_R125",
+          locationsText: "Bengaluru, India",
+          postedOn: "Posted Today",
+        }],
+        facets: [],
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+      jobPostingInfo: {
+        title: "Laboratory Assistant",
+        jobReqId: "R125",
+        location: "Bengaluru, India",
+        postedOn: "Posted Today",
+        jobDescription: "<p>Support laboratory testing</p>",
+      },
+    }), { status: 200 });
+  }) as typeof fetch;
+  const { client, inserted } = fakeSupabase([workdaySource()]);
+
+  const result = await fetchTodayJobs(client);
+
+  assert.equal(result.added, 1);
+  assert.deepEqual(searchTexts, ["", "India"]);
+  assert.equal(inserted[0].title, "Laboratory Assistant");
+});
+
+test("Workday refuses an unfiltered board capped at two thousand results", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = (async (input, init) => {
+    if (String(input).endsWith("/jobs")) {
+      const request = JSON.parse(String(init?.body)) as { searchText: string };
+      return new Response(JSON.stringify({
+        total: 2000,
+        jobPostings: [],
+        facets: [],
+        searchText: request.searchText,
+      }), { status: 200 });
+    }
+    assert.fail("An unfiltered Workday board must not fetch job details");
+  }) as typeof fetch;
+  const { client, inserted } = fakeSupabase([workdaySource()]);
+
+  const result = await fetchTodayJobs(client);
+
+  assert.match(result.results[0].error || "", /could not be narrowed to India/);
+  assert.equal(inserted.length, 0);
+});
+
 test("fetches more than twenty configured official feeds", async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => {

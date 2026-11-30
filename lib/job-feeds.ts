@@ -41,6 +41,7 @@ type FeedJob = {
 };
 
 const FEED_LOOKBACK_DAYS = 7;
+const WORKDAY_RESULT_CAP = 2000;
 
 const INDIA_CITIES: Record<string, string> = {
   Ahmedabad: "Gujarat",
@@ -210,6 +211,7 @@ async function fetchGreenhouse(boardKey: string, today: string): Promise<FeedJob
 }
 
 type WorkdayBoard = { host: string; tenant: string; site: string };
+type WorkdayFacet = { facetParameter: string; ids: string[] };
 
 function parseWorkdayBoardKey(value: string): WorkdayBoard {
     const match = /^([a-z0-9-]+)\.(wd\d+)\.myworkdayjobs\.com\/([a-z0-9_-]+)$/i.exec(value);
@@ -217,29 +219,83 @@ function parseWorkdayBoardKey(value: string): WorkdayBoard {
     return { host: `${match[1]}.${match[2]}.myworkdayjobs.com`, tenant: match[1], site: match[3] };
 }
 
+function findIndiaFacet(value: unknown): WorkdayFacet | null {
+    const selections = new Map<string, string[]>();
+    const visit = (item: unknown, inheritedFacetParameter?: string) => {
+      if (Array.isArray(item)) {
+        for (const child of item) visit(child, inheritedFacetParameter);
+        return;
+      }
+      if (!item || typeof item !== "object") return;
+      const record = item as Record<string, unknown>;
+      const facetParameter = typeof record.facetParameter === "string"
+        ? record.facetParameter
+        : inheritedFacetParameter;
+      const descriptor = typeof record.descriptor === "string" ? record.descriptor : "";
+      const id = typeof record.id === "string" ? record.id : "";
+      const isCountry = facetParameter?.toLowerCase().includes("country")
+        && descriptor.toLowerCase() === "india";
+      const isIndiaLocation = facetParameter?.toLowerCase().includes("location")
+        && (descriptor.toLowerCase() === "india" || /,\s*india$/i.test(descriptor));
+      if (facetParameter && id && (isCountry || isIndiaLocation)) {
+        const ids = selections.get(facetParameter) || [];
+        ids.push(id);
+        selections.set(facetParameter, ids);
+      }
+      visit(record.values, facetParameter);
+    };
+    visit(value);
+    const countryFacet = [...selections].find(([facetParameter]) => facetParameter.toLowerCase().includes("country"));
+    if (countryFacet) return { facetParameter: countryFacet[0], ids: countryFacet[1] };
+    const locationFacet = [...selections].find(([facetParameter]) => facetParameter.toLowerCase().includes("location"));
+    if (locationFacet) {
+      return { facetParameter: locationFacet[0], ids: locationFacet[1] };
+    }
+    return null;
+}
+
 async function fetchWorkday(boardKey: string, today: string): Promise<FeedJob[]> {
     const board = parseWorkdayBoardKey(boardKey);
     const api = `https://${board.host}/wday/cxs/${encodeURIComponent(board.tenant)}/${encodeURIComponent(board.site)}`;
     const pageSize = 20;
-    const fetchPage = async (offset: number) => {
+    const fetchPage = async (
+      offset: number,
+      appliedFacets: Record<string, string[]> = {},
+      searchText = "",
+    ) => {
       const payload = await requestJson(`${api}/jobs`, "Workday", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ appliedFacets: {}, limit: pageSize, offset, searchText: "" }),
+        body: JSON.stringify({ appliedFacets, limit: pageSize, offset, searchText }),
       });
       const jobPostings = records(payload, "jobPostings", "Workday") as FeedJob[];
       const total = payload && typeof payload === "object" ? Number((payload as { total?: unknown }).total) : NaN;
       if (!Number.isFinite(total) || total < 0) throw new Error("Workday response did not contain a valid total count");
-      return { jobPostings, total };
+      const facets = payload && typeof payload === "object" ? (payload as { facets?: unknown }).facets : undefined;
+      return { jobPostings, total, facets };
     };
 
-    const firstPage = await fetchPage(0);
+    const initialPage = await fetchPage(0);
+    const indiaFacet = findIndiaFacet(initialPage.facets);
+    let appliedFacets = indiaFacet ? { [indiaFacet.facetParameter]: indiaFacet.ids } : {};
+    let searchText = "";
+    let firstPage = indiaFacet
+      ? await fetchPage(0, appliedFacets)
+      : await fetchPage(0, {}, "India");
+    if (firstPage.total >= WORKDAY_RESULT_CAP) {
+      appliedFacets = {};
+      searchText = "India";
+      firstPage = await fetchPage(0, appliedFacets, searchText);
+    }
+    if (firstPage.total >= WORKDAY_RESULT_CAP) {
+      throw new Error("Workday board could not be narrowed to India; refusing an unbounded fetch");
+    }
     const listings = [...firstPage.jobPostings];
     if (Number.isFinite(firstPage.total) && firstPage.total > pageSize) {
       const offsets: number[] = [];
       for (let offset = pageSize; offset < firstPage.total; offset += pageSize) offsets.push(offset);
       for (let index = 0; index < offsets.length; index += 5) {
-        const pages = await Promise.all(offsets.slice(index, index + 5).map(fetchPage));
+        const pages = await Promise.all(offsets.slice(index, index + 5).map((offset) => fetchPage(offset, appliedFacets, searchText)));
         for (const page of pages) listings.push(...page.jobPostings);
       }
     }
