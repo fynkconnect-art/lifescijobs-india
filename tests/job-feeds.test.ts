@@ -125,6 +125,14 @@ function workdaySource() {
   };
 }
 
+function parexelSource() {
+  return {
+    ...workdaySource(),
+    board_key: "wd1.myworkdaysite.com/parexel/Parexel_External_Careers",
+    domain: "Clinical Data Management & Biostatistics",
+  };
+}
+
 function cognizantSource() {
   return {
     ...greenhouseSource(),
@@ -463,6 +471,54 @@ test("Workday applies a city search and excludes postings listed in another city
   assert.equal(result.results[0].skipped, 1);
   assert.deepEqual(searchTexts, ["Bengaluru"]);
   assert.equal(inserted[0].city, "Bengaluru");
+});
+
+test("Parexel WorkdaySite board imports official India jobs and apply URLs", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const requestedSearchTexts: string[] = [];
+  globalThis.fetch = (async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/jobs")) {
+      const request = JSON.parse(String(init?.body)) as { searchText: string };
+      requestedSearchTexts.push(request.searchText);
+      return new Response(JSON.stringify({
+        total: 1,
+        jobPostings: [{
+          title: "Intern Clinical Data Engineer",
+          externalPath: "/job/India---Hyderabad/Intern-Clinical-Data-Engineer_R0000048315-2",
+          locationsText: "India - Hyderabad",
+          postedOn: "Posted Today",
+        }],
+        facets: [],
+      }), { status: 200 });
+    }
+    assert.equal(
+      `${url.hostname}${url.pathname}`,
+      "wd1.myworkdaysite.com/wday/cxs/parexel/Parexel_External_Careers/job/India---Hyderabad/Intern-Clinical-Data-Engineer_R0000048315-2",
+    );
+    return new Response(JSON.stringify({
+      jobPostingInfo: {
+        title: "Intern Clinical Data Engineer",
+        jobReqId: "R0000048315",
+        location: "India - Hyderabad",
+        postedOn: "Posted Today",
+        externalUrl: "https://wd1.myworkdaysite.com/recruiting/parexel/Parexel_External_Careers/job/India---Hyderabad/Intern-Clinical-Data-Engineer_R0000048315-2",
+        jobDescription: "<p>Support clinical data research and study quality.</p>",
+      },
+    }), { status: 200 });
+  }) as typeof fetch;
+  const { client, inserted } = fakeSupabase([parexelSource()]);
+
+  const result = await fetchTodayJobs(client);
+
+  assert.equal(result.added, 1);
+  assert.deepEqual(requestedSearchTexts, ["", "India"]);
+  assert.equal(inserted[0].title, "Intern Clinical Data Engineer");
+  assert.equal(inserted[0].city, "Hyderabad");
+  assert.equal(inserted[0].apply_url, "https://wd1.myworkdaysite.com/recruiting/parexel/Parexel_External_Careers/job/India---Hyderabad/Intern-Clinical-Data-Engineer_R0000048315-2");
 });
 
 test("Workday refuses a configured search that still exceeds the safe result cap", async (t) => {

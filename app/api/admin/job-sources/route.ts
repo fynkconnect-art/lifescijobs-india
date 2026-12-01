@@ -1,6 +1,7 @@
 import { requireUser } from "@/lib/auth";
 import { DOMAINS, ROLE_CATEGORIES } from "@/lib/constants";
 import { parseSuccessFactorsBoardKey } from "@/lib/successfactors-url";
+import { parseWorkdayBoardKey } from "@/lib/workday-url";
 
 export async function POST(request: Request) {
   const { supabase, user } = await requireUser(["admin"]);
@@ -17,7 +18,12 @@ export async function POST(request: Request) {
   const active = form.get("active") === "yes";
   let validBoardKey = /^[a-zA-Z0-9_-]{1,120}$/.test(boardKey);
   if (provider === "workday") {
-    validBoardKey = /^[a-z0-9-]+\.wd\d+\.myworkdayjobs\.com\/[a-z0-9_-]+$/i.test(boardKey);
+    try {
+      parseWorkdayBoardKey(boardKey);
+      validBoardKey = true;
+    } catch {
+      validBoardKey = false;
+    }
   } else if (provider === "successfactors") {
     try {
       parseSuccessFactorsBoardKey(boardKey);

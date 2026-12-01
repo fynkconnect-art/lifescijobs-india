@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { XMLParser } from "fast-xml-parser";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { parseSuccessFactorsBoardKey, type SuccessFactorsBoard } from "./successfactors-url";
+import { parseWorkdayBoardKey } from "./workday-url";
 
 type FeedSource = {
   id: string;
@@ -512,14 +513,7 @@ async function fetchGreenhouse(boardKey: string, today: string): Promise<FeedJob
     return details;
 }
 
-type WorkdayBoard = { host: string; tenant: string; site: string };
 type WorkdayFacet = { facetParameter: string; ids: string[] };
-
-function parseWorkdayBoardKey(value: string): WorkdayBoard {
-    const match = /^([a-z0-9-]+)\.(wd\d+)\.myworkdayjobs\.com\/([a-z0-9_-]+)$/i.exec(value);
-    if (!match) throw new Error("Workday board key must be tenant.wdN.myworkdayjobs.com/site");
-    return { host: `${match[1]}.${match[2]}.myworkdayjobs.com`, tenant: match[1], site: match[3] };
-}
 
 function findIndiaFacet(value: unknown): WorkdayFacet | null {
     const selections = new Map<string, string[]>();
@@ -635,12 +629,21 @@ async function fetchWorkday(boardKey: string, today: string, configuredSearchTex
         }
         const info = (detailPayload as { jobPostingInfo?: Record<string, unknown> }).jobPostingInfo;
         if (!info || typeof info !== "object") throw new Error("Workday job detail did not include jobPostingInfo");
+        const externalUrl = text(info.externalUrl);
+        let applyUrl = jobUrl.toString();
+        if (externalUrl) {
+          const officialJobUrl = new URL(externalUrl);
+          if (officialJobUrl.origin !== `https://${board.host}` || !officialJobUrl.pathname.includes("/job/")) {
+            throw new Error("Workday returned a job URL outside the official board");
+          }
+          applyUrl = officialJobUrl.toString();
+        }
         return {
           id: text(info.jobReqId) || String(job.externalPath),
           title: text(info.title) || text(job.title),
           location: text(info.location) || text(job.locationsText),
           postedOn: text(info.postedOn) || text(job.postedOn),
-          applyUrl: jobUrl.toString(),
+          applyUrl,
           description: text(info.jobDescription),
         };
       }));
