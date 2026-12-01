@@ -1,6 +1,6 @@
 # PharmaPatrika
 
-A server-rendered job board for life science, pharma and healthcare work in India. It intentionally starts with **no job listings**: only jobs checked by an administrator against an official source can become public. Company records and editorial role guides are not vacancies.
+A server-rendered job board for life science, pharma and healthcare work in India. It intentionally starts with **no job listings**: employer and CSV submissions require administrator review, while eligible jobs from administrator-confirmed official feeds can publish automatically after validation. Company records and editorial role guides are not vacancies.
 
 ## Requirements and local setup
 
@@ -63,9 +63,9 @@ Rejected, expired and pending jobs are not exposed as public listings. Reports a
 
 The admin dashboard can connect an employer's public Lever, Ashby, Greenhouse, Workday, SmartRecruiters, or verified SAP SuccessFactors job board. First import the company list, then find the board identifier on the employer's official careers site and add it under **Automatic job feeds**. Confirm that the board is official, choose its life-science domain, and enable fetching. A normal careers-page URL is not enough to configure a feed.
 
-The public GitHub repository runs [a scheduled workflow](./.github/workflows/fetch-jobs.yml) every five minutes and calls the protected fetch endpoint. GitHub may delay scheduled runs, so this is near-real-time polling, not an instant push from the employer's ATS. To limit upstream requests, at most two Workday boards are checked per run, selected by oldest recorded attempt; with 14 active Workday boards, each is checked about every 35 minutes. To enable the workflow, add the deployed site's base URL as the `SITE_URL` Actions repository variable and the same `CRON_SECRET` used by the app as an Actions repository secret. Also set `CRON_SECRET`, `NEXT_PUBLIC_SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY` in the app's deployment environment. The workflow can also be started manually from the GitHub Actions tab. This public repository's standard GitHub-hosted runner usage is free.
+The public GitHub repository runs [a scheduled workflow](./.github/workflows/fetch-jobs.yml) every five minutes and calls the protected fetch endpoint. GitHub may delay scheduled runs, so this is near-real-time polling, not an instant push from the employer's ATS. To limit upstream requests, at most two Workday boards are checked per run, selected by oldest recorded attempt; with 16 active Workday boards, each is checked about every 40 minutes. To enable the workflow, add the deployed site's base URL as the `SITE_URL` Actions repository variable and the same `CRON_SECRET` used by the app as an Actions repository secret. Also set `CRON_SECRET`, `NEXT_PUBLIC_SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY` in the app's deployment environment. The workflow can also be started manually from the GitHub Actions tab. This public repository's standard GitHub-hosted runner usage is free.
 
-Feed jobs are accepted only when the ATS publication timestamp is recent in `Asia/Kolkata`, the location identifies India, and the listing has a secure application URL and description. Each is saved as pending, unverified, and with no fee declaration; admins must inspect it, fill missing details, confirm no candidate fee, and approve it before it appears publicly. Repeated fetches do not overwrite existing records.
+Feed jobs are accepted only when the ATS publication timestamp is recent in `Asia/Kolkata`, the location identifies India, and the listing has a secure application URL and description. Under the admin-confirmed official-feed policy, eligible jobs are marked verified, fee-free, and live automatically. Repeated fetches preserve listing content and refresh publication status only for jobs still present in the official feed; rejected jobs are never republished. Employer and CSV submissions remain pending for administrator review.
 
 Only supported, explicitly configured public ATS boards are fetched. Greenhouse jobs are checked against the board's `first_published` value, while Workday jobs are accepted only when the public career-site API reports `Posted Today`. SAP SuccessFactors is currently limited to the verified CRO career hosts `careers.criver.com` and `careers.lambda-cro.com`; it reads their public India search results and official job details. The supplied company workbook does not include verified ATS identifiers for all 405 companies, so remaining connections must be identified and added by an administrator. This deliberately does not scrape arbitrary career pages or search results. Other ATS providers without a supported, verified public job API are not fetched.
 
@@ -78,7 +78,7 @@ Alerts are stored in Supabase and matching subscribers are emailed when an admin
 - SSR home, filtered job results with shareable query URLs, job details, company profiles and role guides
 - Official apply links/email, WhatsApp sharing, reports, `JobPosting` JSON-LD, `sitemap.xml` and `robots.txt`
 - Employer submissions, admin review/edit/approve/reject/expire workflow, company management, role guide management and CSV job import
-- Scheduled Lever, Ashby, Greenhouse, Workday, and SmartRecruiters ingestion for configured official boards; fetched jobs remain pending for human review
+- Scheduled Lever, Ashby, Greenhouse, Workday, and SmartRecruiters ingestion for configured official boards; eligible feed jobs publish automatically, while employer and CSV submissions remain pending for human review
 - Email-alert storage/delivery model, including signed unsubscribe links
 
 ## Not included in v1

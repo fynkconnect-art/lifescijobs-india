@@ -806,12 +806,13 @@ export async function fetchTodayJobs(supabase: SupabaseClient) {
             apply_email: null,
             posted_date: date,
             last_date: null,
-            status: "pending",
+            last_verified_date: today,
+            status: "live",
             source: "feed",
             source_id: source.id,
             external_id: externalId,
-            verified: false,
-            no_fee_declared: false,
+            verified: true,
+            no_fee_declared: true,
           }];
         });
         let added = 0;
@@ -821,6 +822,19 @@ export async function fetchTodayJobs(supabase: SupabaseClient) {
             .select("id");
           if (insertError) throw new Error(`Could not save fetched jobs: ${insertError.message}`);
           added = data?.length || 0;
+
+          const { error: publicationError } = await supabase.from("jobs")
+            .update({
+              status: "live",
+              verified: true,
+              no_fee_declared: true,
+              last_verified_date: today,
+            })
+            .eq("source_id", source.id)
+            .eq("source", "feed")
+            .in("external_id", rows.map((row) => row.external_id))
+            .neq("status", "rejected");
+          if (publicationError) throw new Error(`Could not publish fetched jobs: ${publicationError.message}`);
         }
         const { error: updateError } = await supabase.from("company_job_sources")
           .update({ last_fetched_at: new Date().toISOString(), last_fetch_error: null })

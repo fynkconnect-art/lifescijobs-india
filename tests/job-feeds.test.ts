@@ -5,15 +5,29 @@ import { fetchTodayJobs } from "../lib/job-feeds";
 import { parseSuccessFactorsBoardKey } from "../lib/successfactors-url";
 
 type InsertedJob = {
+  source_id: string;
+  external_id: string;
   posted_date: string;
   description: string;
   status: string;
   verified: boolean;
+  no_fee_declared: boolean;
+  last_verified_date: string;
   title: string;
   apply_url: string;
 };
 
-function fakeSupabase(sources: object[]) {
+type ExistingJob = {
+  source_id: string;
+  external_id: string;
+  source: string;
+  status: string;
+  verified: boolean;
+  no_fee_declared: boolean;
+  last_verified_date: string | null;
+};
+
+function fakeSupabase(sources: object[], existingJobs: ExistingJob[] = []) {
   const inserted: InsertedJob[] = [];
   const client = {
     from(table: string) {
@@ -35,15 +49,39 @@ function fakeSupabase(sources: object[]) {
       }
       return {
         upsert(rows: InsertedJob[]) {
-          inserted.push(...rows);
+          const newRows = rows.filter((row) => !existingJobs.some(
+            (job) => job.source_id === row.source_id && job.external_id === row.external_id,
+          ));
+          inserted.push(...newRows);
           return {
-            select: async () => ({ data: rows.map((_, index) => ({ id: String(index) })), error: null }),
+            select: async () => ({ data: newRows.map((_, index) => ({ id: String(index) })), error: null }),
+          };
+        },
+        update(values: Partial<ExistingJob>) {
+          return {
+            eq: (_sourceIdColumn: string, sourceId: string) => ({
+              eq: (_sourceColumn: string, source: string) => ({
+                in: (_externalIdColumn: string, externalIds: string[]) => ({
+                  neq: (_statusColumn: string, excludedStatus: string) => {
+                    for (const job of existingJobs) {
+                      if (job.source_id === sourceId
+                          && job.source === source
+                          && externalIds.includes(job.external_id)
+                          && job.status !== excludedStatus) {
+                        Object.assign(job, values);
+                      }
+                    }
+                    return Promise.resolve({ error: null });
+                  },
+                }),
+              }),
+            }),
           };
         },
       };
     },
   } as unknown as SupabaseClient;
-  return { client, inserted };
+  return { client, inserted, existingJobs };
 }
 
 function indiaDateKey(date: Date) {
@@ -189,8 +227,62 @@ test("Greenhouse imports recent jobs with clean descriptions", async (t) => {
   assert.equal(inserted.length, 1);
   assert.equal(inserted[0].title, "Clinical Scientist");
   assert.equal(inserted[0].description, "Develop clinical protocols");
-  assert.equal(inserted[0].status, "pending");
-  assert.equal(inserted[0].verified, false);
+  assert.equal(inserted[0].status, "live");
+  assert.equal(inserted[0].verified, true);
+  assert.equal(inserted[0].no_fee_declared, true);
+  assert.equal(inserted[0].last_verified_date, indiaDateKey(new Date()));
+});
+
+test("revalidates and publishes a current duplicate from an official feed", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = greenhouseResponse(new Date().toISOString()) as typeof fetch;
+  const existingJob: ExistingJob = {
+    source_id: "source-id",
+    external_id: "123",
+    source: "feed",
+    status: "pending",
+    verified: false,
+    no_fee_declared: false,
+    last_verified_date: null,
+  };
+  const { client, inserted, existingJobs } = fakeSupabase([greenhouseSource()], [existingJob]);
+
+  const result = await fetchTodayJobs(client);
+
+  assert.equal(result.added, 0);
+  assert.equal(inserted.length, 0);
+  assert.equal(existingJobs[0].status, "live");
+  assert.equal(existingJobs[0].verified, true);
+  assert.equal(existingJobs[0].no_fee_declared, true);
+  assert.equal(existingJobs[0].last_verified_date, indiaDateKey(new Date()));
+});
+
+test("does not republish a rejected job from an official feed", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = greenhouseResponse(new Date().toISOString()) as typeof fetch;
+  const existingJob: ExistingJob = {
+    source_id: "source-id",
+    external_id: "123",
+    source: "feed",
+    status: "rejected",
+    verified: false,
+    no_fee_declared: false,
+    last_verified_date: null,
+  };
+  const { client, existingJobs } = fakeSupabase([greenhouseSource()], [existingJob]);
+
+  await fetchTodayJobs(client);
+
+  assert.equal(existingJobs[0].status, "rejected");
+  assert.equal(existingJobs[0].verified, false);
+  assert.equal(existingJobs[0].no_fee_declared, false);
+  assert.equal(existingJobs[0].last_verified_date, null);
 });
 
 test("Greenhouse catches up recent jobs published before today's poll", async (t) => {
