@@ -366,6 +366,44 @@ test("Workday limits concurrent requests and retries a rate-limited request", as
   assert.ok(result.results.every((source) => !source.error));
 });
 
+test("Workday rotates the two oldest feeds and reports deferred feeds", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const attemptedHosts = new Set<string>();
+  globalThis.fetch = (async (input) => {
+    const url = new URL(String(input));
+    if (url.hostname === "boards-api.greenhouse.io") {
+      return new Response(JSON.stringify({ jobs: [] }), { status: 200 });
+    }
+    attemptedHosts.add(url.hostname);
+    return new Response(JSON.stringify({
+      total: 0,
+      jobPostings: [],
+      facets: [{ facetParameter: "locations", values: [{ id: "india", descriptor: "India" }] }],
+    }), { status: 200 });
+  }) as typeof fetch;
+  const sources = [
+    { ...workdaySource(), id: "newest", board_key: "newest.wd1.myworkdayjobs.com/External", last_fetched_at: "2025-01-03T00:00:00.000Z" },
+    { ...workdaySource(), id: "middle", board_key: "middle.wd1.myworkdayjobs.com/External", last_fetched_at: "2025-01-02T00:00:00.000Z" },
+    { ...workdaySource(), id: "oldest", board_key: "oldest.wd1.myworkdayjobs.com/External", last_fetched_at: "2025-01-01T00:00:00.000Z" },
+    { ...workdaySource(), id: "never-run", board_key: "never-run.wd1.myworkdayjobs.com/External", last_fetched_at: null },
+    greenhouseSource(),
+  ];
+  const { client } = fakeSupabase(sources);
+
+  const result = await fetchTodayJobs(client);
+
+  assert.deepEqual([...attemptedHosts].sort(), [
+    "never-run.wd1.myworkdayjobs.com",
+    "oldest.wd1.myworkdayjobs.com",
+  ]);
+  assert.equal(result.sources, 3);
+  assert.equal(result.deferred, 2);
+  assert.equal(result.results.length, 3);
+});
+
 test("Workday applies its India country facet before paginating", async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => {
