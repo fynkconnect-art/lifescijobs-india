@@ -9,6 +9,7 @@ type FeedSource = {
   board_key: string;
   domain: string;
   role_category: string | null;
+  last_fetched_at: string | null;
   companies: { slug: string }[];
 };
 
@@ -43,6 +44,7 @@ type FeedJob = {
 
 const FEED_LOOKBACK_DAYS = 7;
 const WORKDAY_RESULT_CAP = 2000;
+const WORKDAY_FEEDS_PER_RUN = 2;
 const WORKDAY_MAX_CONCURRENT_REQUESTS = 3;
 const WORKDAY_MAX_RETRIES = 2;
 const WORKDAY_MAX_RETRY_AFTER_MS = 10000;
@@ -742,15 +744,33 @@ function applicationUrl(source: FeedSource, job: FeedJob) {
 export async function fetchTodayJobs(supabase: SupabaseClient) {
   const { data: sources, error } = await supabase
     .from("company_job_sources")
-    .select("id, company_id, provider, board_key, domain, role_category, companies(slug)")
+    .select("id, company_id, provider, board_key, domain, role_category, last_fetched_at, companies(slug)")
     .eq("active", true)
     .eq("official_source_confirmed", true);
   if (error) throw new Error(`Could not load active job feeds: ${error.message}`);
+  const allSources = (sources || []) as FeedSource[];
+  const selectedWorkdayIds = new Set(
+    allSources
+      .filter((source) => source.provider === "workday")
+      .sort((left, right) => {
+        const leftFetchedAt = Date.parse(left.last_fetched_at ?? "");
+        const rightFetchedAt = Date.parse(right.last_fetched_at ?? "");
+        const leftTimestamp = Number.isFinite(leftFetchedAt) ? leftFetchedAt : 0;
+        const rightTimestamp = Number.isFinite(rightFetchedAt) ? rightFetchedAt : 0;
+        return leftTimestamp - rightTimestamp || left.id.localeCompare(right.id);
+      })
+      .slice(0, WORKDAY_FEEDS_PER_RUN)
+      .map((source) => source.id),
+  );
+  const selectedSources = allSources.filter(
+    (source) => source.provider !== "workday" || selectedWorkdayIds.has(source.id),
+  );
+  const deferredSources = allSources.length - selectedSources.length;
   const today = indiaDateKey(new Date());
   const results: { source: string; fetched: number; added: number; skipped: number; error?: string }[] = [];
 
-  for (let index = 0; index < (sources || []).length; index += 5) {
-    const batch = (sources || []).slice(index, index + 5) as FeedSource[];
+  for (let index = 0; index < selectedSources.length; index += 5) {
+    const batch = selectedSources.slice(index, index + 5);
     const batchResults = await Promise.all(batch.map(async (source) => {
       try {
         const jobs = await fetchFeed(source, today);
@@ -819,5 +839,11 @@ export async function fetchTodayJobs(supabase: SupabaseClient) {
     }));
     results.push(...batchResults);
   }
-  return { today, sources: results.length, added: results.reduce((sum, item) => sum + item.added, 0), results };
+  return {
+    today,
+    sources: results.length,
+    deferred: deferredSources,
+    added: results.reduce((sum, item) => sum + item.added, 0),
+    results,
+  };
 }
