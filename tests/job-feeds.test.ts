@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchTodayJobs } from "../lib/job-feeds";
+import { parseSuccessFactorsBoardKey } from "../lib/successfactors-url";
 
 type InsertedJob = {
   posted_date: string;
@@ -83,6 +84,70 @@ function smartRecruitersSource() {
     board_key: "EVERSANA1",
   };
 }
+
+function successFactorsSource() {
+  return {
+    ...greenhouseSource(),
+    provider: "successfactors" as const,
+    board_key: "careers.criver.com",
+  };
+}
+
+test("SuccessFactors accepts only verified CRO career hosts", () => {
+  assert.deepEqual(parseSuccessFactorsBoardKey("careers.criver.com"), {
+    host: "careers.criver.com",
+    path: "",
+  });
+  assert.throws(() => parseSuccessFactorsBoardKey("127.0.0.1"));
+  assert.throws(() => parseSuccessFactorsBoardKey("careers.criver.com.evil.example"));
+});
+
+test("SuccessFactors paginates India listings and imports official details", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const todayText = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Kolkata",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(new Date());
+  const searchOffsets: string[] = [];
+  globalThis.fetch = (async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/search/") {
+      searchOffsets.push(url.searchParams.get("startrow") || "");
+      const offset = Number(url.searchParams.get("startrow"));
+      const rows = offset === 0
+        ? Array.from({ length: 10 }, (_, index) =>
+          `<tr class="data-row"><td><a class="jobTitle-link" href="/job/Old-Job/${index + 1}/">Old Job</a></td><td><span class="jobLocation">Pune, IN</span></td><td><span class="jobDate">Jan 1, 2020</span></td></tr>`,
+        ).join("")
+        : `<tr class="data-row"><td><a class="jobTitle-link" href="/job/Clinical-Research-Associate/1011/">Clinical Research Associate</a></td><td><span class="jobLocation">Bangalore, IN</span></td><td><span class="jobDate">${todayText}</span></td></tr>`;
+      const range = offset === 0 ? "1 – 10" : "11 – 11";
+      return new Response(`<div>Results ${range} of 11</div><table>${rows}</table>`, { status: 200 });
+    }
+    return new Response(`
+      <div class="jobDisplayShell">
+        <meta itemprop="streetAddress" content="Bangalore, IN">
+        <meta itemprop="datePosted" content="${new Date().toISOString()}">
+        <a href="/talentcommunity/apply/1011/?locale=en_US">Apply now</a>
+        <span class="jobdescription"><p>Review clinical trials &amp; safety data.</p></span>
+      </div>`, { status: 200 });
+  }) as typeof fetch;
+  const { client, inserted } = fakeSupabase([successFactorsSource()]);
+
+  const result = await fetchTodayJobs(client);
+
+  assert.deepEqual(searchOffsets, ["0", "10"]);
+  assert.equal(result.added, 1);
+  assert.equal(inserted[0].title, "Clinical Research Associate");
+  assert.equal(inserted[0].description, "Review clinical trials & safety data.");
+  assert.equal(inserted[0].city, "Bengaluru");
+  assert.equal(inserted[0].state, "Karnataka");
+  assert.equal(inserted[0].apply_url, "https://careers.criver.com/talentcommunity/apply/1011/?locale=en_US");
+  assert.equal(inserted[0].posted_date, indiaDateKey(new Date()));
+});
 
 function greenhouseResponse(firstPublished: string) {
   const now = new Date().toISOString();
