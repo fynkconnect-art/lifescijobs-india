@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
+import { XMLParser } from "fast-xml-parser";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { parseSuccessFactorsBoardKey, type SuccessFactorsBoard } from "./successfactors-url";
 
 type FeedSource = {
   id: string;
   company_id: string;
-  provider: "lever" | "ashby" | "greenhouse" | "workday" | "smartrecruiters" | "successfactors";
+  provider: "lever" | "ashby" | "greenhouse" | "workday" | "smartrecruiters" | "successfactors" | "cognizant";
   board_key: string;
+  search_text?: string | null;
   domain: string;
   role_category: string | null;
   last_fetched_at: string | null;
@@ -40,6 +42,9 @@ type FeedJob = {
   description?: string;
   content?: string;
   employmentLabel?: string;
+  city?: string;
+  state?: string;
+  country?: string;
 };
 
 const FEED_LOOKBACK_DAYS = 7;
@@ -50,6 +55,9 @@ const WORKDAY_MAX_RETRIES = 2;
 const WORKDAY_MAX_RETRY_AFTER_MS = 10000;
 const SUCCESSFACTORS_RESULT_CAP = 500;
 const SUCCESSFACTORS_PAGE_SIZE = 10;
+const COGNIZANT_RSS_URL = "https://careers.cognizant.com/india-en/jobs/xml/?rss=true";
+const COGNIZANT_BOARD_KEY = "india-en";
+const cognizantRssParser = new XMLParser({ ignoreAttributes: false, trimValues: true });
 
 const INDIA_CITIES: Record<string, string> = {
   Ahmedabad: "Gujarat",
@@ -122,8 +130,34 @@ function workdayPostedDate(value: string, today: string) {
     : null;
 }
 
+function cognizantDomain(title: string) {
+  if (/\b(pharmacovigilance|drug safety)\b/i.test(title)) return "Pharmacovigilance / Drug Safety";
+  if (/\b(clinical data|biostatistics|clinical statistics)\b/i.test(title)) return "Clinical Data Management & Biostatistics";
+  if (/\b(clinical|clinical trial|clinical research)\b/i.test(title)) return "Clinical Research";
+  if (/\b(medical coding|medical coder|claims|revenue cycle|rcm|billing)\b/i.test(title)) return "Medical Coding & RCM";
+  if (/\b(regulatory affairs|regulatory submissions)\b/i.test(title)) return "Regulatory Affairs";
+  if (/\b(medical writing|medical writer|medical information|medical science liaison)\b/i.test(title)) return "Medical Writing & Medical Affairs";
+  if (/\b(life sciences?|pharma(?:ceutical)?|biotech|biomedical)\b/i.test(title)) return "Pharmaceutical & Biotechnology";
+  if (/\b(healthcare it|clinical systems|health informatics)\b/i.test(title)) return "Healthcare IT";
+  if (/\b(healthcare|medical|patient|nursing|hospital|diagnostic|laboratory|hc)\b/i.test(title)) return "Hospital & Clinical";
+  return null;
+}
+
+function workdayLocationMatchesSearchCity(searchText: string | null | undefined, location: string) {
+  const searchCity = searchText?.trim().toLowerCase();
+  if (!searchCity) return true;
+  const city = Object.keys(INDIA_CITIES).find((candidate) => candidate.toLowerCase() === searchCity);
+  if (!city) return true;
+  if (city === "Bengaluru" || city === "Bangalore") return /\b(bengaluru|bangalore)\b/i.test(location);
+  return new RegExp(`\\b${city}\\b`, "i").test(location);
+}
+
 function text(value: unknown) {
   return typeof value === "string" ? value : "";
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : value == null ? [] : [value];
 }
 
 function plainDescription(job: FeedJob) {
@@ -522,10 +556,11 @@ function findIndiaFacet(value: unknown): WorkdayFacet | null {
     return null;
 }
 
-async function fetchWorkday(boardKey: string, today: string): Promise<FeedJob[]> {
+async function fetchWorkday(boardKey: string, today: string, configuredSearchText?: string | null): Promise<FeedJob[]> {
     const board = parseWorkdayBoardKey(boardKey);
     const api = `https://${board.host}/wday/cxs/${encodeURIComponent(board.tenant)}/${encodeURIComponent(board.site)}`;
     const pageSize = 20;
+    const searchTextOverride = configuredSearchText?.trim() || "";
     const fetchPage = async (
       offset: number,
       appliedFacets: Record<string, string[]> = {},
@@ -543,14 +578,17 @@ async function fetchWorkday(boardKey: string, today: string): Promise<FeedJob[]>
       return { jobPostings, total, facets };
     };
 
-    const initialPage = await fetchPage(0);
+    const initialPage = await fetchPage(0, {}, searchTextOverride);
     const indiaFacet = findIndiaFacet(initialPage.facets);
     let appliedFacets = indiaFacet ? { [indiaFacet.facetParameter]: indiaFacet.ids } : {};
-    let searchText = "";
-    let firstPage = indiaFacet
-      ? await fetchPage(0, appliedFacets)
-      : await fetchPage(0, {}, "India");
+    let searchText = searchTextOverride;
+    let firstPage = searchTextOverride
+      ? indiaFacet ? await fetchPage(0, appliedFacets, searchTextOverride) : initialPage
+      : indiaFacet ? await fetchPage(0, appliedFacets) : await fetchPage(0, {}, "India");
     if (firstPage.total >= WORKDAY_RESULT_CAP) {
+      if (searchTextOverride) {
+        throw new Error(`Workday search text "${searchTextOverride}" did not narrow the board below the safe result cap`);
+      }
       appliedFacets = {};
       searchText = "India";
       firstPage = await fetchPage(0, appliedFacets, searchText);
@@ -690,11 +728,89 @@ async function fetchSmartRecruiters(boardKey: string, today: string): Promise<Fe
     return details;
 }
 
+function cognizantApplyUrl(value: string) {
+  const safeUrl = secureApplyUrl(value);
+  if (!safeUrl) return null;
+  const url = new URL(safeUrl);
+  return url.origin === "https://careers.cognizant.com" && url.pathname.startsWith("/india-en/jobs/")
+    ? url.toString()
+    : null;
+}
+
+function validCognizantPublisherUrl(value: string) {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("Cognizant RSS publisher URL was invalid");
+  }
+  if (url.origin !== "https://www.cognizant.com") {
+    throw new Error("Cognizant RSS publisher URL did not match the official company site");
+  }
+}
+
+async function fetchCognizant(boardKey: string, today: string): Promise<FeedJob[]> {
+  if (boardKey !== COGNIZANT_BOARD_KEY) throw new Error("Cognizant feed key must be india-en");
+  const response = await fetch(COGNIZANT_RSS_URL, {
+    headers: {
+      Accept: "application/rss+xml, application/xml, text/xml",
+      "User-Agent": "LifeSciJobsIndia/1.0",
+    },
+    signal: AbortSignal.timeout(15000),
+    cache: "force-cache",
+    next: { revalidate: 300 },
+  });
+  if (!response.ok) throw new Error(`Cognizant RSS returned HTTP ${response.status}`);
+
+  const parsed: unknown = cognizantRssParser.parse(await response.text());
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Cognizant RSS response was not a valid XML document");
+  }
+  const feedRoot = (parsed as Record<string, unknown>).source;
+  if (!feedRoot || typeof feedRoot !== "object" || Array.isArray(feedRoot)) {
+    throw new Error("Cognizant RSS response did not contain a source element");
+  }
+  const root = feedRoot as Record<string, unknown>;
+  if (text(root.publisher).toLowerCase() !== "cognizant") {
+    throw new Error("Cognizant RSS publisher did not match the verified company");
+  }
+  validCognizantPublisherUrl(text(root.publisherUrl));
+  if (!("job" in root)) throw new Error("Cognizant RSS response did not contain job entries");
+
+  return asArray(root.job).flatMap((value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+    const job = value as Record<string, unknown>;
+    const title = text(job.title).trim();
+    const id = text(job.requisitionid) || text(job.apijobid) || text(job.referencenumber);
+    const applyUrl = cognizantApplyUrl(text(job.url));
+    if (
+      !id
+      || !title
+      || !cognizantDomain(title)
+      || text(job.country).trim().toLowerCase() !== "india"
+      || !isRecentSourceDate(text(job.date), today)
+      || !applyUrl
+    ) return [];
+    return [{
+      id,
+      title,
+      city: text(job.city),
+      state: text(job.state),
+      country: text(job.country),
+      applyUrl,
+      publishedAt: text(job.date),
+      description: text(job.description),
+      employmentLabel: text(job.jobtype),
+    }];
+  });
+}
+
 async function fetchFeed(source: FeedSource, today: string): Promise<FeedJob[]> {
     if (source.provider === "greenhouse") return fetchGreenhouse(source.board_key, today);
-    if (source.provider === "workday") return fetchWorkday(source.board_key, today);
+    if (source.provider === "workday") return fetchWorkday(source.board_key, today, source.search_text);
     if (source.provider === "smartrecruiters") return fetchSmartRecruiters(source.board_key, today);
     if (source.provider === "successfactors") return fetchSuccessFactors(source.board_key, today);
+    if (source.provider === "cognizant") return fetchCognizant(source.board_key, today);
     const board = encodeURIComponent(source.board_key);
 
   const endpoint = source.provider === "lever"
@@ -721,6 +837,7 @@ function postedDate(source: FeedSource, job: FeedJob, today: string) {
   if (source.provider === "lever") return sourceDate(job.createdAt);
   if (source.provider === "ashby" || source.provider === "smartrecruiters") return sourceDate(job.publishedAt);
   if (source.provider === "workday") return workdayPostedDate(text(job.postedOn), today);
+  if (source.provider === "cognizant") return sourceDate(job.publishedAt);
   return sourceDate(job.first_published);
 }
 
@@ -732,23 +849,46 @@ function locationText(source: FeedSource, job: FeedJob) {
   if (source.provider === "smartrecruiters") {
     return typeof job.location === "object" ? text(job.location?.fullLocation) : text(job.location);
   }
+  if (source.provider === "cognizant") {
+    return [job.city, job.state, job.country].map(text).filter(Boolean).join(", ");
+  }
   return text(job.location);
 }
 
 function applicationUrl(source: FeedSource, job: FeedJob) {
   if (source.provider === "lever") return secureApplyUrl(text(job.applyUrl) || text(job.hostedUrl));
   if (source.provider === "greenhouse") return secureApplyUrl(text(job.absolute_url));
+  if (source.provider === "cognizant") return cognizantApplyUrl(text(job.applyUrl));
   return secureApplyUrl(text(job.applyUrl) || text(job.jobUrl));
 }
 
 export async function fetchTodayJobs(supabase: SupabaseClient) {
-  const { data: sources, error } = await supabase
+  const baseSourceColumns = "id, company_id, provider, board_key, domain, role_category, last_fetched_at, companies(slug)";
+  const sourceResult = await supabase
     .from("company_job_sources")
-    .select("id, company_id, provider, board_key, domain, role_category, last_fetched_at, companies(slug)")
+    .select(`${baseSourceColumns}, search_text`)
     .eq("active", true)
     .eq("official_source_confirmed", true);
-  if (error) throw new Error(`Could not load active job feeds: ${error.message}`);
-  const allSources = (sources || []) as FeedSource[];
+  let sources = (sourceResult.data || []) as FeedSource[];
+  if (
+    sourceResult.error
+    && ["42703", "PGRST100", "PGRST204"].includes(sourceResult.error.code)
+    && /search_text/i.test(sourceResult.error.message)
+  ) {
+    console.warn("Feed search filters are unavailable until the company_job_sources.search_text column is added.");
+    const legacySourceResult = await supabase
+      .from("company_job_sources")
+      .select(baseSourceColumns)
+      .eq("active", true)
+      .eq("official_source_confirmed", true);
+    if (legacySourceResult.error) {
+      throw new Error(`Could not load active job feeds: ${legacySourceResult.error.message}`);
+    }
+    sources = (legacySourceResult.data || []) as FeedSource[];
+  } else if (sourceResult.error) {
+    throw new Error(`Could not load active job feeds: ${sourceResult.error.message}`);
+  }
+  const allSources = sources;
   const selectedWorkdayIds = new Set(
     allSources
       .filter((source) => source.provider === "workday")
@@ -781,7 +921,10 @@ export async function fetchTodayJobs(supabase: SupabaseClient) {
           const date = postedDate(source, job, today);
           const applyUrl = applicationUrl(source, job);
           const description = plainDescription(job);
-          if (!job.id || !title || !isRecentIndiaDate(date, today) || !isIndiaLocation(location) || !applyUrl || !description) return [];
+          const domain = source.provider === "cognizant" ? cognizantDomain(title) : source.domain;
+          const matchesConfiguredCity = source.provider !== "workday"
+            || workdayLocationMatchesSearchCity(source.search_text, location);
+          if (!job.id || !title || !domain || !isRecentIndiaDate(date, today) || !isIndiaLocation(location) || !matchesConfiguredCity || !applyUrl || !description) return [];
           const externalId = String(job.id);
           const suffix = createHash("sha256").update(`${source.id}:${externalId}`).digest("hex").slice(0, 10);
           const loc = locationFields(location);
@@ -790,8 +933,8 @@ export async function fetchTodayJobs(supabase: SupabaseClient) {
             company_id: source.company_id,
             title: title.slice(0, 160),
             slug: `${slugPart(title)}-${slugPart(companySlug).slice(0, 35)}-${suffix}`,
-            domain: source.domain,
-            role_category: source.role_category,
+            domain,
+            role_category: source.provider === "cognizant" ? null : source.role_category,
             description,
             responsibilities: [],
             skills: [],
