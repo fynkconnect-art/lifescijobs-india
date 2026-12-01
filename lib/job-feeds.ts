@@ -43,7 +43,7 @@ type FeedJob = {
 
 const FEED_LOOKBACK_DAYS = 7;
 const WORKDAY_RESULT_CAP = 2000;
-const WORKDAY_REQUEST_INTERVAL_MS = 350;
+const WORKDAY_MAX_CONCURRENT_REQUESTS = 3;
 const WORKDAY_MAX_RETRIES = 2;
 const WORKDAY_MAX_RETRY_AFTER_MS = 10000;
 const SUCCESSFACTORS_RESULT_CAP = 500;
@@ -368,11 +368,28 @@ function slugPart(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 70) || "job";
 }
 
-let workdayRequestTail: Promise<void> = Promise.resolve();
-let workdayNextRequestAt = 0;
+let activeWorkdayRequests = 0;
+const workdayRequestWaiters: (() => void)[] = [];
 
 function wait(milliseconds: number) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function acquireWorkdayRequestSlot() {
+  if (activeWorkdayRequests < WORKDAY_MAX_CONCURRENT_REQUESTS) {
+    activeWorkdayRequests++;
+    return;
+  }
+  await new Promise<void>((resolve) => workdayRequestWaiters.push(resolve));
+}
+
+function releaseWorkdayRequestSlot() {
+  const next = workdayRequestWaiters.shift();
+  if (next) {
+    next();
+  } else {
+    activeWorkdayRequests--;
+  }
 }
 
 function retryAfterMilliseconds(value: string | null) {
@@ -384,38 +401,31 @@ function retryAfterMilliseconds(value: string | null) {
 }
 
 async function requestWorkdayJson(request: () => Promise<Response>, provider: string): Promise<unknown> {
-  const previous = workdayRequestTail;
-  let release!: () => void;
-  workdayRequestTail = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  await previous;
-
-  try {
-    for (let attempt = 0; attempt <= WORKDAY_MAX_RETRIES; attempt++) {
-      const delay = workdayNextRequestAt - Date.now();
-      if (delay > 0) await wait(delay);
-
-      const response = await request();
-      workdayNextRequestAt = Date.now() + WORKDAY_REQUEST_INTERVAL_MS;
-      if (response.status === 429) {
-        if (attempt === WORKDAY_MAX_RETRIES) throw new Error(`${provider} returned HTTP 429`);
-        const retryAfter = retryAfterMilliseconds(response.headers.get("Retry-After"));
-        const retryDelay = retryAfter ?? 500 * 2 ** attempt;
-        if (retryDelay > WORKDAY_MAX_RETRY_AFTER_MS) {
-          throw new Error(`${provider} returned HTTP 429 with Retry-After beyond the in-request retry window`);
-        }
-        console.warn(`${provider} returned HTTP 429; retrying after ${retryDelay}ms`);
-        workdayNextRequestAt = Math.max(workdayNextRequestAt, Date.now() + retryDelay);
-        continue;
-      }
-      if (!response.ok) throw new Error(`${provider} returned HTTP ${response.status}`);
-      return await response.json();
+  for (let attempt = 0; attempt <= WORKDAY_MAX_RETRIES; attempt++) {
+    await acquireWorkdayRequestSlot();
+    let response: Response;
+    try {
+      response = await request();
+    } finally {
+      releaseWorkdayRequestSlot();
     }
-    throw new Error(`${provider} request retry limit exceeded`);
-  } finally {
-    release();
+
+    if (response.status === 429) {
+      if (attempt === WORKDAY_MAX_RETRIES) throw new Error(`${provider} returned HTTP 429`);
+      const retryAfter = retryAfterMilliseconds(response.headers.get("Retry-After"));
+      const retryDelay = retryAfter ?? 500 * 2 ** attempt;
+      if (retryDelay > WORKDAY_MAX_RETRY_AFTER_MS) {
+        throw new Error(`${provider} returned HTTP 429 with Retry-After beyond the in-request retry window`);
+      }
+      const jitter = retryAfter === null ? Math.floor(Math.random() * 250) : 0;
+      console.warn(`${provider} returned HTTP 429; retrying after ${retryDelay + jitter}ms`);
+      await wait(retryDelay + jitter);
+      continue;
+    }
+    if (!response.ok) throw new Error(`${provider} returned HTTP ${response.status}`);
+    return response.json();
   }
+  throw new Error(`${provider} request retry limit exceeded`);
 }
 
 async function requestJson(url: string, provider: string, init?: RequestInit): Promise<unknown> {

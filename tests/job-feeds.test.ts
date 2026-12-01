@@ -322,7 +322,7 @@ test("Workday skips an inaccessible job detail and imports other accessible post
   assert.equal(inserted[0].title, "Clinical Trial Assistant");
 });
 
-test("Workday serializes feed requests and retries a rate-limited request", async (t) => {
+test("Workday limits concurrent requests and retries a rate-limited request", async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => {
     globalThis.fetch = originalFetch;
@@ -360,7 +360,8 @@ test("Workday serializes feed requests and retries a rate-limited request", asyn
   const result = await fetchTodayJobs(client);
 
   assert.equal(rateLimitedOnce, true);
-  assert.equal(maxConcurrentRequests, 1);
+  assert.ok(maxConcurrentRequests > 1);
+  assert.ok(maxConcurrentRequests <= 3);
   assert.equal(result.results.length, 2);
   assert.ok(result.results.every((source) => !source.error));
 });
