@@ -5,25 +5,48 @@ import { fetchTodayJobs } from "../lib/job-feeds";
 import { parseSuccessFactorsBoardKey } from "../lib/successfactors-url";
 
 type InsertedJob = {
+  source_id: string;
+  external_id: string;
   posted_date: string;
   description: string;
   status: string;
   verified: boolean;
+  no_fee_declared: boolean;
+  last_verified_date: string;
   title: string;
+  city: string | null;
+  state: string | null;
+  domain: string;
   apply_url: string;
 };
 
-function fakeSupabase(sources: object[]) {
+type ExistingJob = {
+  source_id: string;
+  external_id: string;
+  source: string;
+  status: string;
+  verified: boolean;
+  no_fee_declared: boolean;
+  last_verified_date: string | null;
+};
+
+function fakeSupabase(
+  sources: object[],
+  existingJobs: ExistingJob[] = [],
+  options: { missingSearchTextColumn?: boolean } = {},
+) {
   const inserted: InsertedJob[] = [];
   const client = {
     from(table: string) {
       if (table === "company_job_sources") {
         return {
-          select() {
+          select(columns?: string) {
             return {
               eq() {
                 return {
-                  eq: async () => ({ data: sources, error: null }),
+                  eq: async () => options.missingSearchTextColumn && columns?.includes("search_text")
+                    ? { data: null, error: { code: "42703", message: 'column "search_text" does not exist' } }
+                    : { data: sources, error: null },
                 };
               },
             };
@@ -35,15 +58,39 @@ function fakeSupabase(sources: object[]) {
       }
       return {
         upsert(rows: InsertedJob[]) {
-          inserted.push(...rows);
+          const newRows = rows.filter((row) => !existingJobs.some(
+            (job) => job.source_id === row.source_id && job.external_id === row.external_id,
+          ));
+          inserted.push(...newRows);
           return {
-            select: async () => ({ data: rows.map((_, index) => ({ id: String(index) })), error: null }),
+            select: async () => ({ data: newRows.map((_, index) => ({ id: String(index) })), error: null }),
+          };
+        },
+        update(values: Partial<ExistingJob>) {
+          return {
+            eq: (_sourceIdColumn: string, sourceId: string) => ({
+              eq: (_sourceColumn: string, source: string) => ({
+                in: (_externalIdColumn: string, externalIds: string[]) => ({
+                  neq: (_statusColumn: string, excludedStatus: string) => {
+                    for (const job of existingJobs) {
+                      if (job.source_id === sourceId
+                          && job.source === source
+                          && externalIds.includes(job.external_id)
+                          && job.status !== excludedStatus) {
+                        Object.assign(job, values);
+                      }
+                    }
+                    return Promise.resolve({ error: null });
+                  },
+                }),
+              }),
+            }),
           };
         },
       };
     },
   } as unknown as SupabaseClient;
-  return { client, inserted };
+  return { client, inserted, existingJobs };
 }
 
 function indiaDateKey(date: Date) {
@@ -74,6 +121,24 @@ function workdaySource() {
     ...greenhouseSource(),
     provider: "workday" as const,
     board_key: "example.wd1.myworkdayjobs.com/External",
+    search_text: null,
+  };
+}
+
+function parexelSource() {
+  return {
+    ...workdaySource(),
+    board_key: "wd1.myworkdaysite.com/parexel/Parexel_External_Careers",
+    domain: "Clinical Data Management & Biostatistics",
+  };
+}
+
+function cognizantSource() {
+  return {
+    ...greenhouseSource(),
+    provider: "cognizant" as const,
+    board_key: "india-en",
+    domain: "Hospital & Clinical",
   };
 }
 
@@ -189,8 +254,79 @@ test("Greenhouse imports recent jobs with clean descriptions", async (t) => {
   assert.equal(inserted.length, 1);
   assert.equal(inserted[0].title, "Clinical Scientist");
   assert.equal(inserted[0].description, "Develop clinical protocols");
-  assert.equal(inserted[0].status, "pending");
-  assert.equal(inserted[0].verified, false);
+  assert.equal(inserted[0].status, "live");
+  assert.equal(inserted[0].verified, true);
+  assert.equal(inserted[0].no_fee_declared, true);
+  assert.equal(inserted[0].last_verified_date, indiaDateKey(new Date()));
+});
+
+test("existing feed imports continue before the search_text schema update", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalConsoleWarn = console.warn;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    console.warn = originalConsoleWarn;
+  });
+  console.warn = () => {};
+  globalThis.fetch = greenhouseResponse(new Date().toISOString()) as typeof fetch;
+  const { client, inserted } = fakeSupabase([greenhouseSource()], [], { missingSearchTextColumn: true });
+
+  const result = await fetchTodayJobs(client);
+
+  assert.equal(result.added, 1);
+  assert.equal(inserted.length, 1);
+});
+
+test("revalidates and publishes a current duplicate from an official feed", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = greenhouseResponse(new Date().toISOString()) as typeof fetch;
+  const existingJob: ExistingJob = {
+    source_id: "source-id",
+    external_id: "123",
+    source: "feed",
+    status: "pending",
+    verified: false,
+    no_fee_declared: false,
+    last_verified_date: null,
+  };
+  const { client, inserted, existingJobs } = fakeSupabase([greenhouseSource()], [existingJob]);
+
+  const result = await fetchTodayJobs(client);
+
+  assert.equal(result.added, 0);
+  assert.equal(inserted.length, 0);
+  assert.equal(existingJobs[0].status, "live");
+  assert.equal(existingJobs[0].verified, true);
+  assert.equal(existingJobs[0].no_fee_declared, true);
+  assert.equal(existingJobs[0].last_verified_date, indiaDateKey(new Date()));
+});
+
+test("does not republish a rejected job from an official feed", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = greenhouseResponse(new Date().toISOString()) as typeof fetch;
+  const existingJob: ExistingJob = {
+    source_id: "source-id",
+    external_id: "123",
+    source: "feed",
+    status: "rejected",
+    verified: false,
+    no_fee_declared: false,
+    last_verified_date: null,
+  };
+  const { client, existingJobs } = fakeSupabase([greenhouseSource()], [existingJob]);
+
+  await fetchTodayJobs(client);
+
+  assert.equal(existingJobs[0].status, "rejected");
+  assert.equal(existingJobs[0].verified, false);
+  assert.equal(existingJobs[0].no_fee_declared, false);
+  assert.equal(existingJobs[0].last_verified_date, null);
 });
 
 test("Greenhouse catches up recent jobs published before today's poll", async (t) => {
@@ -272,6 +408,182 @@ test("Workday paginates and catches up postings from earlier in the week", async
   assert.equal(inserted[0].posted_date, indiaDateKey(new Date(Date.now() - 3 * 24 * 60 * 60 * 1000)));
   assert.equal(inserted[0].description, "Analyze clinical trial data");
   assert.equal(inserted[0].apply_url, "https://example.wd1.myworkdayjobs.com/job/Hyderabad/Clinical-Data-Associate_R123");
+});
+
+test("Workday applies a city search and excludes postings listed in another city", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const searchTexts: string[] = [];
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/jobs")) {
+      const request = JSON.parse(String(init?.body)) as { searchText: string };
+      searchTexts.push(request.searchText);
+      return new Response(JSON.stringify({
+        total: 2,
+        jobPostings: [
+          {
+            title: "Clinical Trial Assistant",
+            externalPath: "/job/Bengaluru/Clinical-Trial-Assistant_R124",
+            locationsText: "Bengaluru, Karnataka, India",
+            postedOn: "Posted Today",
+          },
+          {
+            title: "Clinical Data Associate",
+            externalPath: "/job/Hyderabad/Clinical-Data-Associate_R125",
+            locationsText: "Hyderabad, Telangana, India",
+            postedOn: "Posted Today",
+          },
+        ],
+        facets: [],
+      }), { status: 200 });
+    }
+    if (url.endsWith("_R125")) {
+      return new Response(JSON.stringify({
+        jobPostingInfo: {
+          title: "Clinical Data Associate",
+          jobReqId: "R125",
+          location: "Hyderabad, Telangana, India",
+          postedOn: "Posted Today",
+          jobDescription: "<p>Analyze clinical trial data</p>",
+        },
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+      jobPostingInfo: {
+        title: "Clinical Trial Assistant",
+        jobReqId: "R124",
+        location: "Bengaluru, Karnataka, India",
+        postedOn: "Posted Today",
+        jobDescription: "<p>Support clinical trial teams</p>",
+      },
+    }), { status: 200 });
+  }) as typeof fetch;
+  const source = { ...workdaySource(), search_text: "Bengaluru" };
+  const { client, inserted } = fakeSupabase([source]);
+
+  const result = await fetchTodayJobs(client);
+
+  assert.equal(result.added, 1);
+  assert.equal(result.results[0].fetched, 2);
+  assert.equal(result.results[0].skipped, 1);
+  assert.deepEqual(searchTexts, ["Bengaluru"]);
+  assert.equal(inserted[0].city, "Bengaluru");
+});
+
+test("Parexel WorkdaySite board imports official India jobs and apply URLs", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const requestedSearchTexts: string[] = [];
+  globalThis.fetch = (async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/jobs")) {
+      const request = JSON.parse(String(init?.body)) as { searchText: string };
+      requestedSearchTexts.push(request.searchText);
+      return new Response(JSON.stringify({
+        total: 1,
+        jobPostings: [{
+          title: "Intern Clinical Data Engineer",
+          externalPath: "/job/India---Hyderabad/Intern-Clinical-Data-Engineer_R0000048315-2",
+          locationsText: "India - Hyderabad",
+          postedOn: "Posted Today",
+        }],
+        facets: [],
+      }), { status: 200 });
+    }
+    assert.equal(
+      `${url.hostname}${url.pathname}`,
+      "wd1.myworkdaysite.com/wday/cxs/parexel/Parexel_External_Careers/job/India---Hyderabad/Intern-Clinical-Data-Engineer_R0000048315-2",
+    );
+    return new Response(JSON.stringify({
+      jobPostingInfo: {
+        title: "Intern Clinical Data Engineer",
+        jobReqId: "R0000048315",
+        location: "India - Hyderabad",
+        postedOn: "Posted Today",
+        externalUrl: "https://wd1.myworkdaysite.com/recruiting/parexel/Parexel_External_Careers/job/India---Hyderabad/Intern-Clinical-Data-Engineer_R0000048315-2",
+        jobDescription: "<p>Support clinical data research and study quality.</p>",
+      },
+    }), { status: 200 });
+  }) as typeof fetch;
+  const { client, inserted } = fakeSupabase([parexelSource()]);
+
+  const result = await fetchTodayJobs(client);
+
+  assert.equal(result.added, 1);
+  assert.deepEqual(requestedSearchTexts, ["", "India"]);
+  assert.equal(inserted[0].title, "Intern Clinical Data Engineer");
+  assert.equal(inserted[0].city, "Hyderabad");
+  assert.equal(inserted[0].apply_url, "https://wd1.myworkdaysite.com/recruiting/parexel/Parexel_External_Careers/job/India---Hyderabad/Intern-Clinical-Data-Engineer_R0000048315-2");
+});
+
+test("Workday refuses a configured search that still exceeds the safe result cap", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalConsoleError = console.error;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    console.error = originalConsoleError;
+  });
+  console.error = () => {};
+  const searchTexts: string[] = [];
+  globalThis.fetch = (async (_input, init) => {
+    const request = JSON.parse(String(init?.body)) as { searchText: string };
+    searchTexts.push(request.searchText);
+    return new Response(JSON.stringify({ total: 2000, jobPostings: [], facets: [] }), { status: 200 });
+  }) as typeof fetch;
+  const { client, inserted } = fakeSupabase([{ ...workdaySource(), search_text: "Bengaluru" }]);
+
+  const result = await fetchTodayJobs(client);
+
+  assert.equal(result.added, 0);
+  assert.deepEqual(searchTexts, ["Bengaluru"]);
+  assert.equal(inserted.length, 0);
+  assert.match(result.results[0].error || "", /did not narrow the board below the safe result cap/);
+});
+
+test("Cognizant imports only recent India life-sciences and healthcare listings", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const currentDate = new Date().toISOString();
+  const staleDate = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+  const xmlJob = (
+    id: string,
+    title: string,
+    date: string,
+    country: string,
+    url: string,
+    city = "Mumbai",
+    state = "Maharashtra",
+  ) => `<job><title>${title}</title><date>${date}</date><requisitionid>${id}</requisitionid><url>${url}</url><city>${city}</city><state>${state}</state><country>${country}</country><description><![CDATA[<p>Review clinical safety records</p>]]></description><jobtype>Full time</jobtype></job>`;
+  const xml = `<?xml version="1.0" encoding="UTF-8"?><source><publisher>Cognizant</publisher><publisherUrl>https://www.cognizant.com/</publisherUrl>
+    ${xmlJob("PV-100", "Pharmacovigilance Associate", currentDate, "India", "https://careers.cognizant.com/india-en/jobs/PV-100")}
+    ${xmlJob("IT-200", "Software Engineer", currentDate, "India", "https://careers.cognizant.com/india-en/jobs/IT-200")}
+    ${xmlJob("PV-300", "Drug Safety Specialist", staleDate, "India", "https://careers.cognizant.com/india-en/jobs/PV-300")}
+    ${xmlJob("PV-400", "Pharmacovigilance Associate", currentDate, "Poland", "https://careers.cognizant.com/india-en/jobs/PV-400")}
+    ${xmlJob("PV-500", "Drug Safety Associate", currentDate, "India", "https://other.example/jobs/PV-500")}
+  </source>`;
+  globalThis.fetch = (async (input) => {
+    assert.equal(String(input), "https://careers.cognizant.com/india-en/jobs/xml/?rss=true");
+    return new Response(xml, { status: 200, headers: { "Content-Type": "application/xml" } });
+  }) as typeof fetch;
+  const { client, inserted } = fakeSupabase([cognizantSource()]);
+
+  const result = await fetchTodayJobs(client);
+
+  assert.equal(result.added, 1);
+  assert.equal(result.results[0].fetched, 1);
+  assert.equal(inserted.length, 1);
+  assert.equal(inserted[0].external_id, "PV-100");
+  assert.equal(inserted[0].domain, "Pharmacovigilance / Drug Safety");
+  assert.equal(inserted[0].city, "Mumbai");
+  assert.equal(inserted[0].description, "Review clinical safety records");
+  assert.equal(inserted[0].apply_url, "https://careers.cognizant.com/india-en/jobs/PV-100");
 });
 
 test("Workday skips an inaccessible job detail and imports other accessible postings", async (t) => {
