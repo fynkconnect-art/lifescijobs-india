@@ -1,5 +1,6 @@
 import { requireUser } from "@/lib/auth";
 import { DOMAINS, ROLE_CATEGORIES } from "@/lib/constants";
+import { parseSuccessFactorsBoardKey } from "@/lib/successfactors-url";
 
 export async function POST(request: Request) {
   const { supabase, user } = await requireUser(["admin"]);
@@ -14,9 +15,18 @@ export async function POST(request: Request) {
   const active = form.get("active") === "yes";
   const validBoardKey = provider === "workday"
     ? /^[a-z0-9-]+\.wd\d+\.myworkdayjobs\.com\/[a-z0-9_-]+$/i.test(boardKey)
-    : /^[a-zA-Z0-9_-]{1,120}$/.test(boardKey);
+    : provider === "successfactors"
+      ? (() => {
+        try {
+          parseSuccessFactorsBoardKey(boardKey);
+          return true;
+        } catch {
+          return false;
+        }
+      })()
+      : /^[a-zA-Z0-9_-]{1,120}$/.test(boardKey);
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(companyId)
-      || !["lever", "ashby", "greenhouse", "workday", "smartrecruiters"].includes(provider)
+      || !["lever", "ashby", "greenhouse", "workday", "smartrecruiters", "successfactors"].includes(provider)
       || !validBoardKey
       || !DOMAINS.includes(domain as typeof DOMAINS[number])
       || (roleCategory && !(ROLE_CATEGORIES[domain] || []).includes(roleCategory))

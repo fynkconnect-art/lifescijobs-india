@@ -24,7 +24,7 @@ alter table public.companies add column if not exists career_url_verified_at dat
 create table if not exists public.company_job_sources (
   id uuid primary key default gen_random_uuid(),
   company_id uuid not null references public.companies(id) on delete cascade,
-  provider text not null check (provider in ('lever', 'ashby', 'greenhouse', 'workday', 'smartrecruiters')),
+  provider text not null check (provider in ('lever', 'ashby', 'greenhouse', 'workday', 'smartrecruiters', 'successfactors')),
   board_key text not null,
   domain text not null,
   role_category text,
@@ -38,7 +38,7 @@ create table if not exists public.company_job_sources (
 
 alter table public.company_job_sources drop constraint if exists company_job_sources_provider_check;
 alter table public.company_job_sources add constraint company_job_sources_provider_check
-  check (provider in ('lever', 'ashby', 'greenhouse', 'workday', 'smartrecruiters'));
+  check (provider in ('lever', 'ashby', 'greenhouse', 'workday', 'smartrecruiters', 'successfactors'));
 
 create table if not exists public.user_profiles (
   id uuid primary key references auth.users(id) on delete cascade,
