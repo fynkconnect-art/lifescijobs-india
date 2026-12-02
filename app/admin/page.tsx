@@ -6,7 +6,7 @@ function relatedCompanyName(value: { name: string }[] | { name: string } | null 
   return Array.isArray(value) ? value[0]?.name : value?.name;
 }
 
-export default async function AdminPage({ searchParams }: { searchParams: Promise<{ imported?: string; notice?: string }> }) {
+export default async function AdminPage({ searchParams }: { searchParams: Promise<{ imported?: string; notice?: string; feedsImported?: string; feedsSkipped?: string }> }) {
   const { supabase, user, role } = await requireUser(["admin", "employer"]);
   if (!supabase || !user) redirect("/admin/login");
   if (role !== "admin") return <EmployerDashboard email={user.email || ""} />;
@@ -22,15 +22,16 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
     supabase.from("role_guides").select("*", { count: "exact", head: true }),
     supabase.from("reports").select("id, reason, created_at, jobs(title, slug)").order("created_at", { ascending: false }).limit(50),
     supabase.from("companies").select("id, name").order("name").limit(1000),
-    supabase.from("company_job_sources").select("id, provider, board_key, active, last_fetched_at, last_fetch_error, companies(name)").order("created_at", { ascending: false }).limit(100),
+    supabase.from("company_job_sources").select("id, company_id, provider, board_key, domain, active, official_source_confirmed, last_fetched_at, last_fetch_error, companies(name)").order("created_at", { ascending: false }).limit(1000),
   ]);
   return (
     <div className="container py-9">
       <div className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-sm font-semibold text-brand-700">Site owner tools</p><h1 className="mt-1 text-3xl font-bold text-ink">Admin dashboard</h1></div><div className="flex items-center gap-2"><a href="#jobs" className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white">Review {pendingCount || 0} pending jobs</a><form action="/api/auth/logout" method="post"><button className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold">Sign out</button></form></div></div>
       {params.notice && <p role="status" className="mt-4 rounded-lg bg-brand-50 p-3 text-sm text-brand-800">{params.notice === "feed-saved" ? "Official job feed saved." : "Job updated."}{params.notice === "email-warning" ? " Job alert email delivery needs attention; see server logs." : ""}</p>}
+      {params.feedsImported !== undefined && <p role="status" className="mt-4 rounded-lg bg-brand-50 p-3 text-sm text-brand-800">Imported {params.feedsImported} disabled feed candidates. Skipped {params.feedsSkipped || "0"} because of missing or ambiguous company/domain matches, invalid candidates, or existing feeds; check the discovery report.</p>}
       <div className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-5">{[["Pending jobs", pendingCount], ["Live jobs", liveCount], ["Companies", companyCount], ["Reports", reportCount], ["Role guides", roleCount]].map(([label, count]) => <div key={String(label)} className="rounded-xl border border-slate-200 bg-white p-4"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 text-2xl font-bold text-ink">{count || 0}</p></div>)}</div>
       <section id="jobs" className="mt-8 rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-bold text-ink">Jobs</h2><p className="mt-1 text-sm text-slate-500">Verify against the official source before approving. Approved listings show the badge.</p></div>
+        <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-bold text-ink">Jobs</h2><p className="mt-1 text-sm text-slate-500">Today’s jobs from confirmed official feeds publish automatically. Review employer and CSV submissions here.</p></div>
           <form action="/api/admin/jobs/import" method="post" encType="multipart/form-data" className="flex flex-wrap gap-2"><input required type="file" name="file" accept=".csv,text/csv" className="max-w-56 text-xs" /><button className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white">Import jobs CSV</button></form>
         </div>
         {params.imported && <p className="mt-3 text-sm text-brand-700">Imported {params.imported} pending jobs.</p>}
@@ -74,18 +75,39 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       </section>
       <section className="mt-7 rounded-xl border border-slate-200 bg-white p-5">
         <h2 className="text-xl font-bold text-ink">Automatic job feeds</h2>
-        <p className="mt-1 text-sm text-slate-500">Connect an official Lever, Ashby, Greenhouse, Workday, or SmartRecruiters board. Postings from the last seven days in India are imported as pending and unverified.</p>
+        <p className="mt-1 text-sm text-slate-500">Today’s India postings from confirmed official boards publish automatically. Older feed postings expire; employer and CSV submissions still need review.</p>
         <form action="/api/admin/job-sources" method="post" className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="text-xs font-semibold text-slate-600">Company<select required name="company_id" defaultValue="" className="mt-1 w-full rounded border border-slate-200 px-2 py-2 text-sm"><option value="" disabled>Select company</option>{companyOptions?.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select></label>
-          <label className="text-xs font-semibold text-slate-600">ATS provider<select required name="provider" defaultValue="lever" className="mt-1 w-full rounded border border-slate-200 px-2 py-2 text-sm"><option value="lever">Lever</option><option value="ashby">Ashby</option><option value="greenhouse">Greenhouse</option><option value="workday">Workday</option><option value="smartrecruiters">SmartRecruiters</option></select></label>
-          <label className="text-xs font-semibold text-slate-600">Public board key<input required name="board_key" maxLength={120} pattern="[A-Za-z0-9._/-]+" placeholder="ATS-specific public board identifier" className="mt-1 w-full rounded border border-slate-200 px-2 py-2 text-sm" /></label>
-          <p className="text-xs text-slate-500 sm:col-span-2 lg:col-span-4">For Workday, enter tenant.wdN.myworkdayjobs.com/site; for Greenhouse, use the board token; for SmartRecruiters, use the company identifier.</p>
+          <label className="text-xs font-semibold text-slate-600">ATS provider<select required name="provider" defaultValue="lever" className="mt-1 w-full rounded border border-slate-200 px-2 py-2 text-sm"><option value="lever">Lever</option><option value="ashby">Ashby</option><option value="greenhouse">Greenhouse</option><option value="workday">Workday</option><option value="smartrecruiters">SmartRecruiters</option><option value="successfactors">SAP SuccessFactors (verified CRO boards)</option><option value="teamtailor">Teamtailor RSS</option></select></label>
+          <label className="text-xs font-semibold text-slate-600">Public board key<input required name="board_key" maxLength={300} pattern="[A-Za-z0-9._:/-]+" placeholder="ATS-specific public board identifier" className="mt-1 w-full rounded border border-slate-200 px-2 py-2 text-sm" /></label>
+          <p className="text-xs text-slate-500 sm:col-span-2 lg:col-span-4">For Workday, enter tenant.wdN.myworkdayjobs.com/site; for Greenhouse, use the board token; for SmartRecruiters, use the company identifier; for SAP SuccessFactors, use careers.criver.com or careers.lambda-cro.com; for Teamtailor, use the official https://company-domain/jobs.rss feed URL.</p>
           <label className="text-xs font-semibold text-slate-600">Life-science domain<select required name="domain" defaultValue="" className="mt-1 w-full rounded border border-slate-200 px-2 py-2 text-sm"><option value="" disabled>Select domain</option>{DOMAINS.map((domain) => <option key={domain}>{domain}</option>)}</select></label>
           <label className="flex items-start gap-2 text-xs sm:col-span-2"><input required type="checkbox" name="official_source_confirmed" value="yes" className="mt-0.5" /><span>I verified this board belongs to the selected company’s official careers site.</span></label>
           <label className="flex items-start gap-2 text-xs"><input type="checkbox" name="active" value="yes" defaultChecked className="mt-0.5" />Enable daily fetching</label>
           <button className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white sm:col-span-2 lg:col-span-4">Save official feed</button>
         </form>
-        {jobFeeds?.length ? <ul className="mt-5 divide-y divide-slate-100">{jobFeeds.map((feed) => <li key={feed.id} className="py-3 text-sm"><span className="font-semibold">{relatedCompanyName(feed.companies) || "Company"}</span><span className="text-slate-500"> · {feed.provider} / {feed.board_key} · {feed.active ? "Active" : "Paused"} · Last fetch: {feed.last_fetched_at ? new Date(feed.last_fetched_at).toLocaleString("en-IN") : "Not run"}</span>{feed.last_fetch_error && <p className="mt-1 text-xs text-red-700">{feed.last_fetch_error}</p>}</li>)}</ul> : <p className="mt-4 text-sm text-slate-500">No feeds configured. Company career pages are not treated as job feeds automatically.</p>}
+        <form action="/api/admin/job-sources/import" method="post" encType="multipart/form-data" className="mt-5 flex flex-wrap items-end gap-3 rounded-lg bg-slate-50 p-4">
+          <label className="text-xs font-semibold text-slate-600">Bulk-import discovery report (candidates stay disabled)<input required type="file" name="file" accept=".csv,text/csv" className="mt-1 block max-w-72 text-xs" /></label>
+          <button className="rounded-lg border border-brand-600 px-4 py-2 text-sm font-semibold text-brand-700">Import supported candidates</button>
+        </form>
+        {jobFeeds?.length ? <ul className="mt-5 divide-y divide-slate-100">{jobFeeds.map((feed) => (
+          <li key={feed.id} className="py-3 text-sm">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-semibold">{relatedCompanyName(feed.companies) || "Company"}</span>
+              <span className="text-slate-500">· {feed.provider} / {feed.board_key} · {feed.domain} · {feed.active ? "Active" : "Paused"} · {feed.official_source_confirmed ? "Official source confirmed" : "Needs official-source review"} · Last fetch: {feed.last_fetched_at ? new Date(feed.last_fetched_at).toLocaleString("en-IN") : "Not run"}</span>
+            </div>
+            {!feed.official_source_confirmed && <form action="/api/admin/job-sources" method="post" className="mt-2 flex flex-wrap items-center gap-2">
+              <input type="hidden" name="company_id" value={feed.company_id} />
+              <input type="hidden" name="provider" value={feed.provider} />
+              <input type="hidden" name="board_key" value={feed.board_key} />
+              <input type="hidden" name="active" value="yes" />
+              <label className="text-xs text-slate-600">Domain<select name="domain" defaultValue={feed.domain} className="ml-1 rounded border border-slate-200 px-2 py-1"><option value={feed.domain}>{feed.domain}</option>{DOMAINS.filter((domain) => domain !== feed.domain).map((domain) => <option key={domain}>{domain}</option>)}</select></label>
+              <label className="flex items-center gap-1 text-xs text-slate-600"><input required type="checkbox" name="official_source_confirmed" value="yes" />I verified this board belongs to this company</label>
+              <button className="rounded bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white">Confirm &amp; enable</button>
+            </form>}
+            {feed.last_fetch_error && <p className="mt-1 text-xs text-red-700">{feed.last_fetch_error}</p>}
+          </li>
+        ))}</ul> : <p className="mt-4 text-sm text-slate-500">No feeds configured. Company career pages are not treated as job feeds automatically.</p>}
       </section>
       <section className="mt-7 rounded-xl border border-slate-200 bg-white p-5"><h2 className="text-xl font-bold text-ink">Recent job reports</h2>{reports?.length ? <ul className="mt-3 divide-y divide-slate-100">{reports.map((report) => <li key={report.id} className="py-3 text-sm"><span className="font-semibold">{report.reason}</span><span className="text-slate-500"> · {report.jobs?.[0]?.title || "Job removed"} · {new Date(report.created_at).toLocaleDateString("en-IN")}</span></li>)}</ul> : <p className="mt-2 text-sm text-slate-500">No user reports received.</p>}</section>
       <div className="mt-7 grid gap-6 lg:grid-cols-2">

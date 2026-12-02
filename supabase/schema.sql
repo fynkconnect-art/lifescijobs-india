@@ -24,7 +24,7 @@ alter table public.companies add column if not exists career_url_verified_at dat
 create table if not exists public.company_job_sources (
   id uuid primary key default gen_random_uuid(),
   company_id uuid not null references public.companies(id) on delete cascade,
-  provider text not null check (provider in ('lever', 'ashby', 'greenhouse', 'workday', 'smartrecruiters')),
+  provider text not null check (provider in ('lever', 'ashby', 'greenhouse', 'workday', 'smartrecruiters', 'successfactors', 'teamtailor', 'cognizant')),
   board_key text not null,
   domain text not null,
   role_category text,
@@ -38,7 +38,7 @@ create table if not exists public.company_job_sources (
 
 alter table public.company_job_sources drop constraint if exists company_job_sources_provider_check;
 alter table public.company_job_sources add constraint company_job_sources_provider_check
-  check (provider in ('lever', 'ashby', 'greenhouse', 'workday', 'smartrecruiters'));
+  check (provider in ('lever', 'ashby', 'greenhouse', 'workday', 'smartrecruiters', 'successfactors', 'teamtailor', 'cognizant'));
 
 create table if not exists public.user_profiles (
   id uuid primary key references auth.users(id) on delete cascade,
@@ -200,6 +200,7 @@ create policy "Public sees current verified jobs" on public.jobs for select usin
   status = 'live' and verified = true
   and (last_date is null or last_date >= current_date)
   and last_verified_date >= current_date - interval '45 days'
+  and (source <> 'feed' or posted_date = (now() at time zone 'Asia/Kolkata')::date)
 );
 drop policy if exists "Employers see own submissions" on public.jobs;
 create policy "Employers see own submissions" on public.jobs for select to authenticated using (created_by = auth.uid());

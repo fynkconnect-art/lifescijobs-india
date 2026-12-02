@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createSupabaseAdminClient } from "../lib/supabase/admin";
 
-test("admin client sends secret keys only in the apikey header", async (t) => {
+test("admin client sends secret keys with Supabase authentication", async (t) => {
   const originalUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const originalKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const originalFetch = globalThis.fetch;
@@ -29,5 +29,5 @@ test("admin client sends secret keys only in the apikey header", async (t) => {
   await supabase.from("jobs").select("id");
 
   assert.equal(requestHeaders?.get("apikey"), secretKey);
-  assert.equal(requestHeaders?.has("authorization"), false);
+  assert.equal(requestHeaders?.get("authorization"), `Bearer ${secretKey}`);
 });

@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "tsx --test tests/job-feeds.test.ts tests/news.test.ts tests/india-date.test.ts tests/supabase-admin.test.ts",
+    "test": "tsx --test tests/job-feeds.test.ts tests/job-source-discovery.test.ts tests/job-source-import.test.ts tests/news.test.ts tests/india-date.test.ts tests/supabase-admin.test.ts",
     "seed:companies": "tsx scripts/import-companies.ts"
   },
   "dependencies": {
