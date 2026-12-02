@@ -48,6 +48,11 @@ type FeedJob = {
   country?: string;
 };
 
+export type WorkdayFeedJob = FeedJob;
+export type WorkdayFeedResult = { sourceId: string; jobs?: WorkdayFeedJob[]; error?: string };
+
+export class WorkdayFeedInputError extends Error {}
+
 const FEED_LOOKBACK_DAYS = 7;
 const WORKDAY_RESULT_CAP = 2000;
 const WORKDAY_FEEDS_PER_RUN = 2;
@@ -865,7 +870,7 @@ function applicationUrl(source: FeedSource, job: FeedJob) {
   return secureApplyUrl(text(job.applyUrl) || text(job.jobUrl));
 }
 
-export async function fetchTodayJobs(supabase: SupabaseClient) {
+async function loadActiveFeedSources(supabase: SupabaseClient) {
   const baseSourceColumns = "id, company_id, provider, board_key, domain, role_category, last_fetched_at, companies(slug)";
   const sourceResult = await supabase
     .from("company_job_sources")
@@ -891,112 +896,196 @@ export async function fetchTodayJobs(supabase: SupabaseClient) {
   } else if (sourceResult.error) {
     throw new Error(`Could not load active job feeds: ${sourceResult.error.message}`);
   }
-  const allSources = sources;
-  const selectedWorkdayIds = new Set(
-    allSources
-      .filter((source) => source.provider === "workday")
-      .sort((left, right) => {
-        const leftFetchedAt = Date.parse(left.last_fetched_at ?? "");
-        const rightFetchedAt = Date.parse(right.last_fetched_at ?? "");
-        const leftTimestamp = Number.isFinite(leftFetchedAt) ? leftFetchedAt : 0;
-        const rightTimestamp = Number.isFinite(rightFetchedAt) ? rightFetchedAt : 0;
-        return leftTimestamp - rightTimestamp || left.id.localeCompare(right.id);
-      })
-      .slice(0, WORKDAY_FEEDS_PER_RUN)
-      .map((source) => source.id),
-  );
-  const selectedSources = allSources.filter(
-    (source) => source.provider !== "workday" || selectedWorkdayIds.has(source.id),
-  );
+  return sources;
+}
+
+function selectWorkdaySources(sources: FeedSource[]) {
+  const workdaySources = sources
+    .filter((source) => source.provider === "workday")
+    .sort((left, right) => {
+      const leftFetchedAt = Date.parse(left.last_fetched_at ?? "");
+      const rightFetchedAt = Date.parse(right.last_fetched_at ?? "");
+      const leftTimestamp = Number.isFinite(leftFetchedAt) ? leftFetchedAt : 0;
+      const rightTimestamp = Number.isFinite(rightFetchedAt) ? rightFetchedAt : 0;
+      return leftTimestamp - rightTimestamp || left.id.localeCompare(right.id);
+    });
+  return {
+    selected: workdaySources.slice(0, WORKDAY_FEEDS_PER_RUN),
+    deferred: Math.max(0, workdaySources.length - WORKDAY_FEEDS_PER_RUN),
+  };
+}
+
+export async function getWorkdayFeedConfigs(supabase: SupabaseClient) {
+  const sources = await loadActiveFeedSources(supabase);
+  const { selected, deferred } = selectWorkdaySources(sources);
+  return {
+    today: indiaDateKey(new Date()),
+    sources: selected.map(({ id, board_key, search_text }) => ({ id, board_key, search_text })),
+    deferred,
+  };
+}
+
+function buildFeedRows(source: FeedSource, jobs: FeedJob[], today: string) {
+  return jobs.flatMap((job) => {
+    const title = text(job.title).trim();
+    const location = locationText(source, job);
+    const remote = Boolean(job.isRemote) || /remote|work from home/i.test(location);
+    const date = postedDate(source, job, today);
+    const applyUrl = applicationUrl(source, job);
+    const description = plainDescription(job);
+    const domain = source.provider === "cognizant" ? cognizantDomain(title) : source.domain;
+    const matchesConfiguredCity = source.provider !== "workday"
+      || workdayLocationMatchesSearchCity(source.search_text, location);
+    if (!job.id || !title || !domain || !date || !isRecentIndiaDate(date, today) || !isIndiaLocation(location) || !matchesConfiguredCity || !applyUrl || !description) return [];
+    const externalId = String(job.id);
+    const suffix = createHash("sha256").update(`${source.id}:${externalId}`).digest("hex").slice(0, 10);
+    const loc = locationFields(location);
+    const companySlug = source.companies[0]?.slug || source.company_id;
+    return [{
+      company_id: source.company_id,
+      title: title.slice(0, 160),
+      slug: `${slugPart(title)}-${slugPart(companySlug).slice(0, 35)}-${suffix}`,
+      domain,
+      role_category: source.provider === "cognizant" ? null : source.role_category,
+      description,
+      responsibilities: [],
+      skills: [],
+      experience_min: null,
+      experience_max: null,
+      education: [],
+      city: loc.city,
+      state: loc.state,
+      remote,
+      job_type: text(job.employmentType) || text(job.employmentLabel) || text(job.categories?.commitment) || null,
+      apply_url: applyUrl,
+      apply_email: null,
+      posted_date: date,
+      last_date: null,
+      last_verified_date: today,
+      status: "live",
+      source: "feed",
+      source_id: source.id,
+      external_id: externalId,
+      verified: true,
+      no_fee_declared: true,
+    }];
+  });
+}
+
+async function saveFeedJobs(supabase: SupabaseClient, source: FeedSource, jobs: FeedJob[], today: string) {
+  const rows = buildFeedRows(source, jobs, today);
+  let added = 0;
+  if (rows.length) {
+    const { data, error: insertError } = await supabase.from("jobs")
+      .upsert(rows, { onConflict: "source_id,external_id", ignoreDuplicates: true })
+      .select("id");
+    if (insertError) throw new Error(`Could not save fetched jobs: ${insertError.message}`);
+    added = data?.length || 0;
+
+    const rowsByPostedDate = new Map<string, string[]>();
+    for (const row of rows) {
+      const externalIds = rowsByPostedDate.get(row.posted_date) || [];
+      externalIds.push(row.external_id);
+      rowsByPostedDate.set(row.posted_date, externalIds);
+    }
+    for (const [postedDate, externalIds] of rowsByPostedDate) {
+      const { error: publicationError } = await supabase.from("jobs")
+        .update({
+          posted_date: postedDate,
+          status: "live",
+          verified: true,
+          no_fee_declared: true,
+          last_verified_date: today,
+        })
+        .eq("source_id", source.id)
+        .eq("source", "feed")
+        .in("external_id", externalIds)
+        .neq("status", "rejected");
+      if (publicationError) throw new Error(`Could not publish fetched jobs: ${publicationError.message}`);
+    }
+  }
+  return { source: source.id, fetched: jobs.length, added, skipped: jobs.length - rows.length };
+}
+
+async function setFeedFetchStatus(supabase: SupabaseClient, sourceId: string, error: string | null) {
+  return supabase.from("company_job_sources")
+    .update({ last_fetched_at: new Date().toISOString(), last_fetch_error: error })
+    .eq("id", sourceId);
+}
+
+async function processFeedSource(
+  supabase: SupabaseClient,
+  source: FeedSource,
+  today: string,
+  loadJobs: () => Promise<FeedJob[]>,
+) {
+  try {
+    const jobs = await loadJobs();
+    const result = await saveFeedJobs(supabase, source, jobs, today);
+    const { error: updateError } = await setFeedFetchStatus(supabase, source.id, null);
+    if (updateError) throw new Error(`Could not update feed status: ${updateError.message}`);
+    return result;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown feed error";
+    const { error: updateError } = await setFeedFetchStatus(supabase, source.id, message.slice(0, 500));
+    if (updateError) console.error(`Could not record feed failure for ${source.id}:`, updateError.message);
+    console.error(`Could not fetch feed ${source.id}:`, message);
+    return { source: source.id, fetched: 0, added: 0, skipped: 0, error: message };
+  }
+}
+
+export async function importWorkdayFeedResults(supabase: SupabaseClient, feedResults: WorkdayFeedResult[]) {
+  const sources = await loadActiveFeedSources(supabase);
+  const { selected, deferred } = selectWorkdaySources(sources);
+  if (feedResults.length !== selected.length) {
+    throw new WorkdayFeedInputError("Workday result count does not match the selected feed batch");
+  }
+  const selectedById = new Map(selected.map((source) => [source.id, source]));
+  const seen = new Set<string>();
+  const today = indiaDateKey(new Date());
+  const results = await Promise.all(feedResults.map(async (feedResult) => {
+    const source = selectedById.get(feedResult.sourceId);
+    if (!source || seen.has(feedResult.sourceId)) {
+      throw new WorkdayFeedInputError("Workday result contains an unselected or duplicate feed source");
+    }
+    seen.add(feedResult.sourceId);
+    if (feedResult.error) {
+      return processFeedSource(supabase, source, today, async () => {
+        throw new Error(feedResult.error);
+      });
+    }
+    if (!feedResult.jobs) throw new WorkdayFeedInputError("Workday result did not contain jobs or an error");
+    return processFeedSource(supabase, source, today, async () => feedResult.jobs || []);
+  }));
+  return {
+    today,
+    sources: results.length,
+    deferred,
+    added: results.reduce((sum, item) => sum + item.added, 0),
+    results,
+  };
+}
+
+export async function fetchTodayJobs(supabase: SupabaseClient, options: { skipWorkday?: boolean } = {}) {
+  const allSources = await loadActiveFeedSources(supabase);
+  const { selected: selectedWorkdaySources } = selectWorkdaySources(allSources);
+  const selectedWorkdayIds = new Set(selectedWorkdaySources.map((source) => source.id));
+  const selectedSources = allSources.filter((source) => (
+    source.provider !== "workday"
+    || (!options.skipWorkday && selectedWorkdayIds.has(source.id))
+  ));
   const deferredSources = allSources.length - selectedSources.length;
   const today = indiaDateKey(new Date());
   const results: { source: string; fetched: number; added: number; skipped: number; error?: string }[] = [];
 
   for (let index = 0; index < selectedSources.length; index += 5) {
     const batch = selectedSources.slice(index, index + 5);
-    const batchResults = await Promise.all(batch.map(async (source) => {
-      try {
-        const jobs = await fetchFeed(source, today);
-        const rows = jobs.flatMap((job) => {
-          const title = text(job.title).trim();
-          const location = locationText(source, job);
-          const remote = Boolean(job.isRemote) || /remote|work from home/i.test(location);
-          const date = postedDate(source, job, today);
-          const applyUrl = applicationUrl(source, job);
-          const description = plainDescription(job);
-          const domain = source.provider === "cognizant" ? cognizantDomain(title) : source.domain;
-          const matchesConfiguredCity = source.provider !== "workday"
-            || workdayLocationMatchesSearchCity(source.search_text, location);
-          if (!job.id || !title || !domain || !isRecentIndiaDate(date, today) || !isIndiaLocation(location) || !matchesConfiguredCity || !applyUrl || !description) return [];
-          const externalId = String(job.id);
-          const suffix = createHash("sha256").update(`${source.id}:${externalId}`).digest("hex").slice(0, 10);
-          const loc = locationFields(location);
-          const companySlug = source.companies[0]?.slug || source.company_id;
-          return [{
-            company_id: source.company_id,
-            title: title.slice(0, 160),
-            slug: `${slugPart(title)}-${slugPart(companySlug).slice(0, 35)}-${suffix}`,
-            domain,
-            role_category: source.provider === "cognizant" ? null : source.role_category,
-            description,
-            responsibilities: [],
-            skills: [],
-            experience_min: null,
-            experience_max: null,
-            education: [],
-            city: loc.city,
-            state: loc.state,
-            remote,
-            job_type: text(job.employmentType) || text(job.employmentLabel) || text(job.categories?.commitment) || null,
-            apply_url: applyUrl,
-            apply_email: null,
-            posted_date: date,
-            last_date: null,
-            last_verified_date: today,
-            status: "live",
-            source: "feed",
-            source_id: source.id,
-            external_id: externalId,
-            verified: true,
-            no_fee_declared: true,
-          }];
-        });
-        let added = 0;
-        if (rows.length) {
-          const { data, error: insertError } = await supabase.from("jobs")
-            .upsert(rows, { onConflict: "source_id,external_id", ignoreDuplicates: true })
-            .select("id");
-          if (insertError) throw new Error(`Could not save fetched jobs: ${insertError.message}`);
-          added = data?.length || 0;
-
-          const { error: publicationError } = await supabase.from("jobs")
-            .update({
-              status: "live",
-              verified: true,
-              no_fee_declared: true,
-              last_verified_date: today,
-            })
-            .eq("source_id", source.id)
-            .eq("source", "feed")
-            .in("external_id", rows.map((row) => row.external_id))
-            .neq("status", "rejected");
-          if (publicationError) throw new Error(`Could not publish fetched jobs: ${publicationError.message}`);
-        }
-        const { error: updateError } = await supabase.from("company_job_sources")
-          .update({ last_fetched_at: new Date().toISOString(), last_fetch_error: null })
-          .eq("id", source.id);
-        if (updateError) throw new Error(`Could not update feed status: ${updateError.message}`);
-        return { source: source.id, fetched: jobs.length, added, skipped: jobs.length - rows.length };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Unknown feed error";
-        const { error: updateError } = await supabase.from("company_job_sources")
-          .update({ last_fetched_at: new Date().toISOString(), last_fetch_error: message.slice(0, 500) })
-          .eq("id", source.id);
-        if (updateError) console.error(`Could not record feed failure for ${source.id}:`, updateError.message);
-        console.error(`Could not fetch feed ${source.id}:`, message);
-        return { source: source.id, fetched: 0, added: 0, skipped: 0, error: message };
-      }
-    }));
+    const batchResults = await Promise.all(batch.map((source) => processFeedSource(
+      supabase,
+      source,
+      today,
+      () => fetchFeed(source, today),
+    )));
     results.push(...batchResults);
   }
   return {
