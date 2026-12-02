@@ -2,7 +2,7 @@ name: Fetch job feeds
 
 on:
   schedule:
-    - cron: "2-59/5 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -15,9 +15,17 @@ concurrency:
 jobs:
   fetch:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 15
     steps:
-      - name: Fetch configured job feeds
+      - name: Check out feed fetcher
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Fetch non-Workday job feeds
         env:
           SITE_URL: ${{ vars.SITE_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
@@ -31,10 +39,16 @@ jobs:
 
           response="$(curl --fail-with-body --silent --show-error --max-time 70 \
             -H "Authorization: Bearer ${CRON_SECRET}" \
-            "${SITE_URL%/}/api/cron/fetch-jobs")"
+            "${SITE_URL%/}/api/cron/fetch-jobs?skipWorkday=true")"
           printf '%s\n' "$response"
 
           if jq -e 'any(.results[]?; has("error"))' <<<"$response" >/dev/null; then
             echo "::error::One or more job feeds failed; check the response and admin dashboard."
             exit 1
           fi
+
+      - name: Fetch and import Workday job feeds
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: node scripts/fetch-workday-feeds.mjs

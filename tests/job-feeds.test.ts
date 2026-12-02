@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchTodayJobs } from "../lib/job-feeds";
 import { parseSuccessFactorsBoardKey } from "../lib/successfactors-url";
+import { fetchWorkdayJobs } from "../scripts/fetch-workday-feeds.mjs";
 
 type InsertedJob = {
   source_id: string;
@@ -24,6 +25,7 @@ type ExistingJob = {
   source_id: string;
   external_id: string;
   source: string;
+  posted_date: string;
   status: string;
   verified: boolean;
   no_fee_declared: boolean;
@@ -287,6 +289,7 @@ test("revalidates and publishes a current duplicate from an official feed", asyn
     source_id: "source-id",
     external_id: "123",
     source: "feed",
+    posted_date: "2026-11-30",
     status: "pending",
     verified: false,
     no_fee_declared: false,
@@ -301,6 +304,7 @@ test("revalidates and publishes a current duplicate from an official feed", asyn
   assert.equal(existingJobs[0].status, "live");
   assert.equal(existingJobs[0].verified, true);
   assert.equal(existingJobs[0].no_fee_declared, true);
+  assert.equal(existingJobs[0].posted_date, indiaDateKey(new Date()));
   assert.equal(existingJobs[0].last_verified_date, indiaDateKey(new Date()));
 });
 
@@ -314,6 +318,7 @@ test("does not republish a rejected job from an official feed", async (t) => {
     source_id: "source-id",
     external_id: "123",
     source: "feed",
+    posted_date: "2026-11-30",
     status: "rejected",
     verified: false,
     no_fee_declared: false,
@@ -326,6 +331,7 @@ test("does not republish a rejected job from an official feed", async (t) => {
   assert.equal(existingJobs[0].status, "rejected");
   assert.equal(existingJobs[0].verified, false);
   assert.equal(existingJobs[0].no_fee_declared, false);
+  assert.equal(existingJobs[0].posted_date, "2026-11-30");
   assert.equal(existingJobs[0].last_verified_date, null);
 });
 
@@ -357,6 +363,87 @@ test("Greenhouse excludes jobs outside the seven-day catch-up window", async (t)
 
   assert.equal(result.added, 0);
   assert.equal(inserted.length, 0);
+});
+
+test("GitHub Workday fetcher applies India facets and returns official job details", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/jobs")) {
+      const request = JSON.parse(String(init?.body)) as {
+        appliedFacets: Record<string, string[]>;
+      };
+      if (!Object.keys(request.appliedFacets).length) {
+        return new Response(JSON.stringify({
+          total: 2000,
+          jobPostings: [],
+          facets: [{
+            facetParameter: "locationMainGroup",
+            values: [{
+              facetParameter: "locationCountry",
+              values: [{ descriptor: "India", id: "india-id" }],
+            }],
+          }],
+        }), { status: 200 });
+      }
+      assert.deepEqual(request.appliedFacets, { locationCountry: ["india-id"] });
+      return new Response(JSON.stringify({
+        total: 1,
+        jobPostings: [{
+          title: "Clinical Data Engineer",
+          externalPath: "/job/India---Hyderabad/Clinical-Data-Engineer_R123",
+          locationsText: "Hyderabad, Telangana, India",
+          postedOn: "Posted Today",
+        }],
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+      jobPostingInfo: {
+        title: "Clinical Data Engineer",
+        jobReqId: "R123",
+        location: "Hyderabad, Telangana, India",
+        postedOn: "Posted Today",
+        jobDescription: "<p>Support clinical data operations</p>",
+        externalUrl: "https://example.wd1.myworkdayjobs.com/recruiting/example/External/job/India---Hyderabad/Clinical-Data-Engineer_R123",
+      },
+    }), { status: 200 });
+  }) as typeof fetch;
+
+  const jobs = await fetchWorkdayJobs(workdaySource(), "2026-12-02");
+
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].id, "R123");
+  assert.equal(jobs[0].applyUrl, "https://example.wd1.myworkdayjobs.com/recruiting/example/External/job/India---Hyderabad/Clinical-Data-Engineer_R123");
+});
+
+test("GitHub Workday fetcher rejects job paths outside the official board", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = (async (input) => {
+    if (String(input).endsWith("/jobs")) {
+      return new Response(JSON.stringify({
+        total: 1,
+        jobPostings: [{
+          title: "Clinical Data Engineer",
+          externalPath: "https://example.com/job/Clinical-Data-Engineer_R123",
+          locationsText: "Hyderabad, Telangana, India",
+          postedOn: "Posted Today",
+        }],
+        facets: [],
+      }), { status: 200 });
+    }
+    assert.fail("Fetcher must reject the external path before requesting job details");
+  }) as typeof fetch;
+
+  await assert.rejects(
+    fetchWorkdayJobs(workdaySource(), "2026-12-02"),
+    /outside the official board/,
+  );
 });
 
 test("Workday paginates and catches up postings from earlier in the week", async (t) => {
