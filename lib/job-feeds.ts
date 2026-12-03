@@ -18,7 +18,13 @@ type FeedSource = {
   role_category: string | null;
   last_fetched_at: string | null;
   last_fetch_error: string | null;
-  companies: { slug: string; website?: string | null; careers_url?: string | null }[];
+  companies: FeedCompany[] | FeedCompany | null;
+};
+
+type FeedCompany = {
+  slug: string;
+  website?: string | null;
+  careers_url?: string | null;
 };
 
 type FeedJob = {
@@ -131,6 +137,10 @@ function workdayPostedDate(value: string, today: string) {
 
 function text(value: unknown) {
   return typeof value === "string" ? value : "";
+}
+
+function sourceCompany(source: FeedSource) {
+  return Array.isArray(source.companies) ? source.companies[0] || null : source.companies;
 }
 
 function object(value: unknown): Record<string, unknown> | null {
@@ -703,9 +713,9 @@ async function fetchFeed(source: FeedSource, today: string): Promise<FeedJob[]> 
     if (source.provider === "successfactors") return fetchSuccessFactors(source.board_key, today);
     if (source.provider === "teamtailor") {
       const board = parseTeamtailorBoardKey(source.board_key);
-      const companyUrls = source.companies.flatMap((company) =>
-        [company.website, company.careers_url].filter((value): value is string => Boolean(value)),
-      );
+      const company = sourceCompany(source);
+      const companyUrls = [company?.website, company?.careers_url]
+        .filter((value): value is string => Boolean(value));
       if (!isTeamtailorHostForCompany(board, companyUrls)) {
         throw new Error("Teamtailor feed host does not match the company’s official website");
       }
@@ -885,7 +895,7 @@ export async function fetchTodayJobs(supabase: SupabaseClient) {
           const externalId = String(job.id);
           const suffix = createHash("sha256").update(`${source.id}:${externalId}`).digest("hex").slice(0, 10);
           const loc = locationFields(location);
-          const companySlug = source.companies[0]?.slug || source.company_id;
+          const companySlug = sourceCompany(source)?.slug || source.company_id;
           return [{
             company_id: source.company_id,
             title: title.slice(0, 160),

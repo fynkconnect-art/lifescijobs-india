@@ -129,11 +129,11 @@ function teamtailorSource() {
     ...greenhouseSource(),
     provider: "teamtailor" as const,
     board_key: "https://careers.emeraldclinical.com/jobs.rss",
-    companies: [{
+    companies: {
       slug: "emerald-clinical-trials",
       website: "https://emeraldclinical.com",
       careers_url: "https://careers.emeraldclinical.com/jobs",
-    }],
+    },
   };
 }
 
